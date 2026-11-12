@@ -3,20 +3,20 @@
 # =============================================================================
 # This repository is shared. Only the application code, generic images and the
 # *.example.* templates in data/ may be tracked. Everything a researcher adds
-# — including the runtime files data/home_info.txt, data/experiment_design.xlsx,
-# data/Matching_genes_proteins.xlsx and data/Data_&_Files/Data_&_Files_manifest.xlsx
-# created from the examples — must stay local.
+# — including the runtime files data/home_info.txt, data/experiment_design.txt,
+# data/Matching_genes_proteins.txt and data/Data_and_Files/Data_and_Files_manifest.txt
+# created from the examples, and the files listed in the manifest — must stay local.
 # NOTE: .gitignore is only one layer of protection — always review
 # `git status` / `git diff --cached` before committing.
 
 # ---- data/: ignore everything except the example templates -------------------
 /data/*
 !/data/home_info.example.txt
-!/data/experiment_design.example.xlsx
-!/data/Matching_genes_proteins.example.xlsx
-!/data/Data_&_Files/
-/data/Data_&_Files/*
-!/data/Data_&_Files/Data_&_Files_manifest.example.xlsx
+!/data/experiment_design.example.txt
+!/data/Matching_genes_proteins.example.txt
+!/data/Data_and_Files/
+/data/Data_and_Files/*
+!/data/Data_and_Files/*.example.txt
 
 # ---- Research data and results, anywhere in the repository -------------------
 *.rds
@@ -30,10 +30,6 @@
 *.docx
 *.pptx
 *.pdf
-# (re-allow the example Excel templates after the *.xlsx rule above)
-!/data/experiment_design.example.xlsx
-!/data/Matching_genes_proteins.example.xlsx
-!/data/Data_&_Files/Data_&_Files_manifest.example.xlsx
 
 # ---- R / RStudio -------------------------------------------------------------
 .Rhistory

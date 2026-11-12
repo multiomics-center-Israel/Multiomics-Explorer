@@ -1,0 +1,11 @@
+# Data & Files manifest: lists files available for download on the Data & Files page.
+# Format: Tab-delimited TXT (TSV). Each column must be separated by a TAB.
+# title: Display title of the file (required; rows with an empty title are hidden).
+# file_path: Path to the file, relative to data/Data_and_Files (required).
+# description: Short file description displayed on the website (optional; may be empty).
+# category: Section header used to group files (optional; empty means no category header).
+# updated_at: Last update date in DD/MM/YYYY format only (optional; may be empty).
+title	file_path	description	category	updated_at
+Methods	methods.example.txt	Description of the experimental and computational methods.	Documentation	01/01/2026
+Analysis report	analysis_report.example.txt	Full report of the bioinformatic analysis.	Results	01/01/2026
+Project notes	project_notes.example.txt			

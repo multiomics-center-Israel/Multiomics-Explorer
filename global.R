@@ -6,7 +6,6 @@ library(shinycssloaders)
 library(bslib)
 library(heatmaply)
 library(RColorBrewer)
-library(readxl)
 library(writexl)
 library(openxlsx)
 library(DT)
@@ -180,8 +179,8 @@ home_info_ui <- function() {
 
 # ---------- tab panel 3 - Data & Files ----------
 
-DOC_DIR <- "data/Data_&_Files"
-DOC_MANIFEST  <- "data/Data_&_Files/Data_&_Files_manifest.xlsx"
+DOC_DIR <- file.path("data", "Data_and_Files")
+DOC_MANIFEST  <- file.path(DOC_DIR, "Data_and_Files_manifest.txt")
 
 
 # ---------- Omics payloads: standardized filenames and tab visibility ----------
@@ -284,11 +283,12 @@ if (file.exists(rds_path_metabolomics)) {
 
 # ---------- tab panel 8 - MultiOmics ----------
 
-multi_matching_path <- "data/Matching_genes_proteins.xlsx"
+multi_matching_path <- file.path("data", "Matching_genes_proteins.txt")
 multi_matching_tbl  <- NULL
 
 if (file.exists(multi_matching_path)) {
-  .raw_tbl <- readxl::read_excel(multi_matching_path)
+  # Tab-delimited TXT, all columns read as text (see read_input_txt())
+  .raw_tbl <- read_input_txt(multi_matching_path)
 
   # Validate structure: must have 'genes' and 'proteins' columns
   if (all(c("genes", "proteins") %in% colnames(.raw_tbl)) && nrow(.raw_tbl) > 0) {
@@ -317,16 +317,16 @@ if (file.exists(multi_matching_path)) {
     if (.gene_overlap && .prot_overlap) {
       multi_matching_tbl <- .raw_tbl
     } else {
-      warning("Matching_genes_proteins.xlsx loaded but IDs do not overlap with ",
+      warning("Matching_genes_proteins.txt loaded but IDs do not overlap with ",
               "the current RNAseq/Proteomics data; MultiOmics Explorer will not be available.")
     }
   } else {
-    warning("Matching_genes_proteins.xlsx is missing required columns ('genes', 'proteins') ",
+    warning("Matching_genes_proteins.txt is missing required columns ('genes', 'proteins') ",
             "or is empty; MultiOmics Explorer will not be available.")
   }
   rm(.raw_tbl)
 } else {
-  warning("Matching_genes_proteins.xlsx not found; MultiOmics Explorer will not be available.")
+  warning("Matching_genes_proteins.txt not found; MultiOmics Explorer will not be available.")
 }
 
 

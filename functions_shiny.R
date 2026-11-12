@@ -1,12 +1,68 @@
 
+# ---------- Tab-delimited input tables (data/*.txt) ----------
+
+# Read a UTF-8, tab-delimited input table (experiment_design.txt,
+# Matching_genes_proteins.txt, Data_and_Files_manifest.txt) with the same result
+# shape readxl::read_excel() gave for the former .xlsx files: a tibble, every
+# column character (IDs keep leading zeros, nothing is converted to numbers),
+# column names unchanged, leading/trailing spaces trimmed, empty cells -> NA.
+# The literal text "NA" stays the text "NA" (as readxl did).
+# No quoting: quotes and '#' inside values are kept as text.
+# comment_header = TRUE: lines starting with '#' are skipped ONLY before the
+# column-name row (a documentation header); later lines are never treated as comments.
+# Errors (e.g. unreadable file) propagate to the caller, as read_excel() did.
+read_input_txt <- function(path, comment_header = FALSE) {
+  lines <- readLines(path, encoding = "UTF-8", warn = FALSE)
+  if (length(lines)) lines[1] <- sub("^\ufeff", "", lines[1])   # drop a UTF-8 BOM
+  if (comment_header) {
+    n_hdr <- 0L
+    while (n_hdr < length(lines) && startsWith(lines[n_hdr + 1L], "#")) n_hdr <- n_hdr + 1L
+    if (n_hdr > 0L) lines <- lines[-seq_len(n_hdr)]
+  }
+  lines <- lines[nzchar(trimws(lines))]                  # blank lines (e.g. trailing) are not rows
+  if (!length(lines)) return(tibble::tibble())
+
+  df <- utils::read.delim(
+    text = lines, sep = "\t", header = TRUE, colClasses = "character",
+    quote = "", comment.char = "", na.strings = character(0),
+    check.names = FALSE, strip.white = FALSE, fill = TRUE, encoding = "UTF-8"
+  )
+  names(df) <- trimws(names(df))
+  df[] <- lapply(df, function(x) {
+    x <- trimws(x)
+    x[x == ""] <- NA_character_
+    x
+  })
+  tibble::as_tibble(df, .name_repair = "minimal")
+}
+
+
 # ---------- tab panel 3 - Data & Files ----------
 
-# Read the documentation manifest Excel file and return a cleaned data.frame for UI rendering
+# Manifest content warnings go to the app log once per R process for the same
+# manifest file state (mtime + size), not again for every visitor session that
+# re-reads the manifest. Editing the file makes them appear again.
+.doc_manifest_warned <- new.env(parent = emptyenv())
+doc_manifest_warn_once <- function(manifest_path, msgs) {
+  fi  <- file.info(manifest_path)
+  ver <- paste(fi$mtime, fi$size)
+  for (m in unique(msgs)) {
+    key <- paste(ver, m, sep = "\r")
+    if (!exists(key, envir = .doc_manifest_warned, inherits = FALSE)) {
+      assign(key, TRUE, envir = .doc_manifest_warned)
+      warning(m, call. = FALSE)
+    }
+  }
+  invisible(NULL)
+}
+
+# Read the documentation manifest (tab-delimited TXT with a '#' documentation
+# header) and return a cleaned data.frame for UI rendering
 read_Data_and_Files_manifest <- function(manifest_path) {
-  
+
   # If manifest is missing -> return empty df (soft fail)
   if (!file.exists(manifest_path)) {
-    warning("Data_&_Files_manifest manifest not found: ", manifest_path)
+    warning("Data & Files manifest not found: ", manifest_path)
     return(data.frame(
       title       = character(),
       file_path   = character(),
@@ -17,9 +73,9 @@ read_Data_and_Files_manifest <- function(manifest_path) {
     ))
   }
   
-  # Safe read (Excel)
+  # Safe read (tab-delimited TXT; '#' lines before the column names are documentation)
   df <- tryCatch(
-    readxl::read_excel(manifest_path),
+    read_input_txt(manifest_path, comment_header = TRUE),
     error = function(e) {
       warning("Failed to read Data & Files manifest: ", e$message)
       return(NULL)
@@ -61,17 +117,35 @@ read_Data_and_Files_manifest <- function(manifest_path) {
   # category: empty -> NA (so it will show without category header)
   df$category[df$category == "" | is.na(df$category)] <- NA
   
-  # updated_at: accept Excel Date OR text DD/MM/YYYY; otherwise NA
-  raw_date <- df$updated_at
-  d <- suppressWarnings(as.Date(raw_date))  # Excel Date often works here
-  if (all(is.na(d)) && any(!is.na(raw_date))) {
-    d <- suppressWarnings(as.Date(as.character(raw_date), format = "%d/%m/%Y"))
+  # title empty -> drop row (nothing to display)
+  data_row <- seq_len(nrow(df))   # 1 = first row below the column names (for warnings)
+  keep <- !is.na(df$title) & df$title != ""
+  df <- df[keep, , drop = FALSE]
+  data_row <- data_row[keep]
+
+  # updated_at: optional; only DD/MM/YYYY (2-digit day, 2-digit month, 4-digit year)
+  # and a real calendar date. Empty -> NA without a warning. Anything else -> NA (no
+  # date shown, the file stays listed and downloadable) + one warning in the app log.
+  # Never guessed or corrected (a bare as.Date() would read "15/03/2026" as year 15).
+  raw_date <- trimws(as.character(df$updated_at))
+  raw_date[!is.na(raw_date) & raw_date == ""] <- NA
+  d <- as.Date(rep(NA_character_, length(raw_date)))
+  ok_shape <- !is.na(raw_date) & grepl("^[0-9]{2}/[0-9]{2}/[0-9]{4}$", raw_date)
+  d[ok_shape] <- as.Date(raw_date[ok_shape], format = "%d/%m/%Y")
+  # round trip rejects anything strptime would normalize instead of refusing
+  d[!is.na(d) & format(d, "%d/%m/%Y") != raw_date] <- NA
+  bad <- which(!is.na(raw_date) & is.na(d))
+  if (length(bad) > 0) {
+    msgs <- sprintf(
+      paste0("Data & Files manifest (%s): invalid updated_at \"%s\" in data row %d ",
+             "(title \"%s\", file_path \"%s\"); expected DD/MM/YYYY. ",
+             "The date is not shown; the file stays listed."),
+      manifest_path, raw_date[bad], data_row[bad], df$title[bad],
+      ifelse(is.na(df$file_path[bad]), "", df$file_path[bad]))
+    doc_manifest_warn_once(manifest_path, msgs)
   }
   df$updated_at <- ifelse(is.na(d), NA, format(d, "%d/%m/%Y"))
-  
-  # title empty -> drop row (nothing to display)
-  df <- df[!is.na(df$title) & df$title != "", , drop = FALSE]
-  
+
   # file_path empty -> NA (will be marked missing)
   df$file_path[df$file_path == "" | is.na(df$file_path)] <- NA
   
@@ -6140,7 +6214,7 @@ resolve_multi_pair <- function(query, matching_tbl, prot_ids_full) {
 
   row       <- matching_tbl[match_idx[1], , drop = FALSE]
   gene_id   <- as.character(row$genes)
-  prot_stub <- sub("\\.\\d+$", "", as.character(row$proteins))  # stub from Excel
+  prot_stub <- sub("\\.\\d+$", "", as.character(row$proteins))  # stub from the matching table
 
   # Find the full protein ID in the proteomics data that matches the stub
   prot_full_ids_stripped <- sub("\\.\\d+$", "", prot_ids_full)

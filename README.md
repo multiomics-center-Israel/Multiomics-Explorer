@@ -28,10 +28,11 @@ multiomics-shinyapp/
 ├── www/                  # generic images used by the interface
 ├── data/
 │   ├── home_info.example.txt                    # example for data/home_info.txt
-│   ├── experiment_design.example.xlsx           # example for data/experiment_design.xlsx
-│   ├── Matching_genes_proteins.example.xlsx     # example for data/Matching_genes_proteins.xlsx
-│   └── Data_&_Files/
-│       └── Data_&_Files_manifest.example.xlsx   # example for Data_&_Files_manifest.xlsx
+│   ├── experiment_design.example.txt            # example for data/experiment_design.txt
+│   ├── Matching_genes_proteins.example.txt      # example for data/Matching_genes_proteins.txt
+│   └── Data_and_Files/
+│       ├── Data_and_Files_manifest.example.txt  # example for Data_and_Files_manifest.txt
+│       └── *.example.txt                        # small example files listed in that manifest
 ├── .github/
 │   └── CODEOWNERS        # GitHub: whose approval pull requests into main require
 ├── .gitignore            # keeps researcher files out of Git
@@ -46,9 +47,9 @@ first). There is intentionally no `app.R`.
 | Shared template files (in Git; do not edit per researcher) | Local researcher files (never in Git) |
 |---|---|
 | `global.R`, `ui.R`, `server.R`, `functions_shiny.R` | `data/home_info.txt` |
-| `www/` | `data/experiment_design.xlsx` |
-| `data/*.example.*` and `data/Data_&_Files/*.example.xlsx` | `data/Matching_genes_proteins.xlsx` |
-| `README.md`, `.gitignore`, `.github/CODEOWNERS` | `data/Data_&_Files/Data_&_Files_manifest.xlsx` and the files it lists |
+| `www/` | `data/experiment_design.txt` |
+| `data/*.example.*` and `data/Data_and_Files/*.example.txt` | `data/Matching_genes_proteins.txt` |
+| `README.md`, `.gitignore`, `.github/CODEOWNERS` | `data/Data_and_Files/Data_and_Files_manifest.txt` and the files it lists |
 | | `data/shiny_payload_*.rds` |
 
 The local files are created from the examples (see [Quick start](#quick-start)) and
@@ -70,7 +71,7 @@ are ignored by `.gitignore`, so a researcher's information is not picked up by
 
 | Group | Packages | Without them |
 |---|---|---|
-| **Required to start** (loaded by `global.R`) | `shiny`, `shinythemes`, `bslib`, `shinycssloaders`, `DT`, `ggplot2`, `plotly`, `heatmaply`, `pheatmap`, `RColorBrewer`, `dplyr`, `readxl`, `writexl`, `openxlsx`, `bcrypt` | The app does not start |
+| **Required to start** (loaded by `global.R`) | `shiny`, `shinythemes`, `bslib`, `shinycssloaders`, `DT`, `ggplot2`, `plotly`, `heatmaply`, `pheatmap`, `RColorBrewer`, `dplyr`, `writexl`, `openxlsx`, `bcrypt` | The app does not start |
 | **Required for specific plots** (Bioconductor) | `DESeq2` (RNA-seq volcano and MA plots), `limma` (Proteomics and Metabolomics volcano and MA plots) | Those plots show an error |
 | **Required for a specific plot** (CRAN) | `ggridges` (enrichment ridge plot) | That plot shows an error |
 | **Used directly, installed automatically** | `gridExtra`, `scales`, `tibble`, `jsonlite`, `htmltools`: dependencies of the required packages, listed for completeness | Cannot be missing once the required packages are installed |
@@ -85,7 +86,7 @@ pkgs <- c(
   # required to start
   "shiny", "shinythemes", "bslib", "shinycssloaders", "DT",
   "ggplot2", "plotly", "heatmaply", "pheatmap", "RColorBrewer",
-  "dplyr", "readxl", "writexl", "openxlsx", "bcrypt",
+  "dplyr", "writexl", "openxlsx", "bcrypt",
   # required for a specific plot
   "ggridges",
   # used directly (normally already installed as dependencies)
@@ -124,33 +125,36 @@ git clone https://github.com/multiomics-center-Israel/multiomics-shinyapp.git
    # R (any OS): returns FALSE instead of overwriting if the file already exists
    # required
    file.copy("data/home_info.example.txt", "data/home_info.txt", overwrite = FALSE)
-   file.copy("data/experiment_design.example.xlsx", "data/experiment_design.xlsx", overwrite = FALSE)
+   file.copy("data/experiment_design.example.txt", "data/experiment_design.txt", overwrite = FALSE)
    # optional
-   file.copy("data/Matching_genes_proteins.example.xlsx",
-             "data/Matching_genes_proteins.xlsx", overwrite = FALSE)
-   file.copy("data/Data_&_Files/Data_&_Files_manifest.example.xlsx",
-             "data/Data_&_Files/Data_&_Files_manifest.xlsx", overwrite = FALSE)
+   file.copy("data/Matching_genes_proteins.example.txt",
+             "data/Matching_genes_proteins.txt", overwrite = FALSE)
+   file.copy("data/Data_and_Files/Data_and_Files_manifest.example.txt",
+             "data/Data_and_Files/Data_and_Files_manifest.txt", overwrite = FALSE)
    ```
 
    ```bash
    # Linux / macOS / Git Bash (-n = do not overwrite)
    cp -n data/home_info.example.txt data/home_info.txt
-   cp -n data/experiment_design.example.xlsx data/experiment_design.xlsx
-   cp -n data/Matching_genes_proteins.example.xlsx data/Matching_genes_proteins.xlsx                 # optional
-   cp -n "data/Data_&_Files/Data_&_Files_manifest.example.xlsx" "data/Data_&_Files/Data_&_Files_manifest.xlsx"  # optional
+   cp -n data/experiment_design.example.txt data/experiment_design.txt
+   cp -n data/Matching_genes_proteins.example.txt data/Matching_genes_proteins.txt                       # optional
+   cp -n data/Data_and_Files/Data_and_Files_manifest.example.txt data/Data_and_Files/Data_and_Files_manifest.txt  # optional
    ```
 
+   The example manifest lists the small `*.example.txt` files that are already in
+   `data/Data_and_Files/`, so the Data & Files tab works right after copying it.
+
 2. Edit `data/home_info.txt` with the researcher's details ([format](#home_infotxt-required)).
-3. Edit `data/experiment_design.xlsx`: replace the example rows with the researcher's
-   samples ([format](#experiment_designxlsx-required)).
+3. Edit `data/experiment_design.txt`: replace the example rows with the researcher's
+   samples ([format](#experiment_designtxt-required)).
 4. Copy the researcher's payload files into `data/` using the
    [standard names](#omics-payloads-standard-file-names).
 5. Optional:
-   - `data/Matching_genes_proteins.xlsx`: replace the example rows with the real
-     gene–protein table ([format](#matching_genes_proteinsxlsx-optional)), or delete
+   - `data/Matching_genes_proteins.txt`: replace the example rows with the real
+     gene–protein table ([format](#matching_genes_proteinstxt-optional)), or delete
      the file if there is none.
-   - Data & Files: edit `data/Data_&_Files/Data_&_Files_manifest.xlsx` and put the
-     listed files under `data/Data_&_Files/` ([format](#data--files-manifest-optional)),
+   - Data & Files: edit `data/Data_and_Files/Data_and_Files_manifest.txt` and put the
+     listed files under `data/Data_and_Files/` ([format](#data--files-manifest-optional)),
      or delete the manifest if not needed.
 6. Run the app from R / RStudio:
 
@@ -177,25 +181,43 @@ git clone https://github.com/multiomics-center-Israel/multiomics-shinyapp.git
 
 ## The `data/` directory
 
-All paths are relative to the application folder and the file names are fixed.
+All paths are relative to the application folder and the file names are fixed
+(capitalisation included: Linux servers are case-sensitive).
 
 | File | Required | Used for | If missing |
 |---|---|---|---|
 | `data/home_info.txt` | **Yes** | Home page (researcher, project, description, team) | **The app does not start** |
-| `data/experiment_design.xlsx` | **Yes** (for a complete instance) | Experiment design tab (sample table) | The app starts; the tab shows "Experiment design table not available" (or "Experiment design file could not be loaded." if the file is not a valid workbook) |
+| `data/experiment_design.txt` | **Yes** (for a complete instance) | Experiment design tab (sample table) | The app starts; the tab shows "Experiment design table not available" (or "Experiment design file could not be loaded." if the file cannot be read) |
 | `data/shiny_payload_rnaseq.rds` | No | RNAseq tab | Tab hidden |
 | `data/shiny_payload_proteomics.rds` | No | Proteomics tab | Tab hidden |
 | `data/shiny_payload_metabolomics.rds` | No | Metabolomics tab | Tab hidden |
 | `data/shiny_payload_lipidomics.rds` | No | Lipidomics tab (module under development) | Tab hidden |
 | `data/shiny_payload_multiomics.rds` | No | Reserved for the MultiOmics module (under development); not used by the current version | No effect |
-| `data/Matching_genes_proteins.xlsx` | No | Gene–protein links for the MultiOmics module | The MultiOmics tab shows a "not available" message |
-| `data/Data_&_Files/Data_&_Files_manifest.xlsx` | No | Data & Files tab (downloadable files) | "No Data & files are available right now." |
-| `data/Data_&_Files/<files listed in the manifest>` | No | Downloads in the Data & Files tab | Entry shown as "Missing file" |
+| `data/Matching_genes_proteins.txt` | No | Gene–protein links for the MultiOmics module | The MultiOmics tab shows a "not available" message |
+| `data/Data_and_Files/Data_and_Files_manifest.txt` | No | Data & Files tab (downloadable files) | "No Data & files are available right now." |
+| `data/Data_and_Files/<files listed in the manifest>` | No | Downloads in the Data & Files tab | Entry shown as "Missing file" |
 
 **When changes take effect:** `home_info.txt`, the payloads and
-`Matching_genes_proteins.xlsx` are read once when the app starts, so restart the app
-after changing them. `experiment_design.xlsx` and the Data & Files manifest are read
+`Matching_genes_proteins.txt` are read once when the app starts, so restart the app
+after changing them. `experiment_design.txt` and the Data & Files manifest are read
 each time the app is opened in the browser, so reloading the page is enough.
+
+### Tab-delimited text files
+
+`experiment_design.txt`, `Matching_genes_proteins.txt` and the Data & Files manifest are
+plain-text tables:
+
+- **UTF-8** text; the first line (after the manifest's `#` lines) holds the column names,
+  then one row per line.
+- Columns are separated by a **TAB character** — not commas or spaces. Use an editor that
+  keeps TAB characters (e.g. RStudio, Notepad++).
+- Every value is read as text, exactly as written: IDs keep leading zeros and are never
+  turned into numbers or dates. Spaces at the start and end of a value are removed.
+- An empty cell is empty (missing). There is no quoting: quote characters and `#` inside a
+  value are shown as they are. A value cannot contain a TAB or a line break.
+- Avoid saving these files from Excel: it can change IDs (for example `01.A` or `1-2`) into
+  numbers or dates. If you edit them in Excel, save as *Text (Tab delimited)* and check the
+  result in a text editor.
 
 ### `home_info.txt` (required)
 
@@ -215,16 +237,16 @@ Bioinformatics_Team<TAB>vered,oz,michal,shelly,or,dor
   If it is empty, all members are shown.
 - Use an editor that keeps the TAB characters (e.g. RStudio, Notepad++).
 
-### `experiment_design.xlsx` (required)
+### `experiment_design.txt` (required)
 
 The sample table shown in the **Experiment design** tab. Every researcher instance
 should have one; prepare it when setting up a new researcher. Without it the app
 still starts, but the tab only shows "Experiment design table not available".
 
 - **Location:** directly inside `data/` (not in a sub-folder), named exactly
-  `experiment_design.xlsx`.
-- **Worksheet:** the app reads the **first worksheet**; its name does not matter.
-- **Layout:** row 1 holds the column names; then one row per sample.
+  `experiment_design.txt`.
+- **Format:** a [tab-delimited text file](#tab-delimited-text-files).
+- **Layout:** line 1 holds the column names; then one line per sample.
 - **Descriptive columns** (for example `SampleID`, `Group`, `Replicate`): any names and
   any number of them. They are displayed as they are, in the same order.
 - **Assay columns:** `RNAseq`, `Proteomics`, `Metabolomics`, `Lipidomics`, with
@@ -239,12 +261,12 @@ still starts, but the tab only shows "Experiment design table not available".
 - All sample rows are always shown, without paging.
 - Use the same sample names as in the analysis, so the table matches the plots. (The
   app does not cross-check them.)
-- Save it as a real Excel workbook (`.xlsx`). If the file cannot be read (for example
-  a renamed CSV), the tab shows "Experiment design file could not be loaded.", the
-  rest of the app keeps working, and the R console shows the reason. After fixing the
-  file, reload the page.
+- If the file cannot be read, the tab shows "Experiment design file could not be
+  loaded.", the rest of the app keeps working, and the R console shows the reason.
+  After fixing the file, reload the page.
 
-The example file (`experiment_design.example.xlsx`) contains:
+The example file (`experiment_design.example.txt`) contains (empty cells are empty
+between two TABs):
 
 | SampleID | Group | Replicate | RNAseq | Proteomics | Metabolomics | Lipidomics |
 |---|---|---|---|---|---|---|
@@ -290,15 +312,15 @@ These rules only decide whether a tab appears. They do not mean that the module
 behind it is complete: **the MultiOmics and Lipidomics modules are currently under
 development.**
 
-### `Matching_genes_proteins.xlsx` (optional)
+### `Matching_genes_proteins.txt` (optional)
 
 A table linking RNA-seq genes to Proteomics proteins, used by the MultiOmics module.
 The app works without it.
 
-- **Location:** directly inside `data/`, named exactly `Matching_genes_proteins.xlsx`.
-  Create it by copying `data/Matching_genes_proteins.example.xlsx` (Quick start,
+- **Location:** directly inside `data/`, named exactly `Matching_genes_proteins.txt`.
+  Create it by copying `data/Matching_genes_proteins.example.txt` (Quick start,
   step 1) and replacing the example rows.
-- **Worksheet:** the app reads the **first worksheet**; its name does not matter.
+- **Format:** a [tab-delimited text file](#tab-delimited-text-files).
 - **Columns:** `genes` and `proteins`, with exactly these lower-case names. Other columns
   are not used.
 - **Rows:** one gene–protein pair per row.
@@ -325,39 +347,59 @@ The example file uses synthetic IDs that do not match any real data:
 
 ### Data & Files manifest (optional)
 
-`data/Data_&_Files/Data_&_Files_manifest.xlsx` lists the files offered for download in
-the **Data & Files** tab. The app reads the **first worksheet**; column names are not
-case-sensitive. One row per file:
+`data/Data_and_Files/Data_and_Files_manifest.txt` lists the files offered for download
+in the **Data & Files** tab. It is a [tab-delimited text file](#tab-delimited-text-files)
+that starts with seven documentation lines beginning with `#`; the app skips them. Keep
+them at the top (above the column names): further down, a line starting with `#` is
+read as a data row. Column names are not case-sensitive. One row per file:
 
-| Column | Meaning |
-|---|---|
-| `title` | Link text (rows without a title are skipped) |
-| `file_path` | **Where the actual file is**: its path relative to `data/Data_&_Files/`, including the file name and extension (not a descriptive title) |
-| `description` | Optional text shown above the link |
-| `category` | Optional section heading (rows with the same category are grouped) |
-| `updated_at` | Optional date (Excel date or `DD/MM/YYYY`) |
+| Column | Required | Meaning | If the cell is empty |
+|---|---|---|---|
+| `title` | **Yes** | Link text | The row is hidden |
+| `file_path` | **Yes** | **Where the actual file is**: its path relative to `data/Data_and_Files/`, including the file name and extension (not a descriptive title) | Shown in grey with "Missing file" |
+| `description` | No | Text shown above the link | Nothing is shown |
+| `category` | No | Section heading; rows with the same category are grouped under it, in order of first appearance | Listed above the category groups, without a heading |
+| `updated_at` | No | Last update date, **`DD/MM/YYYY` only** (for example `15/03/2026`) | No date is shown |
 
-**How `file_path` is resolved:** the app joins `data/Data_&_Files/` and the value of
+All five columns must be present in the column-name line, even when their cells are
+empty. A file with a `title` and a valid `file_path` is always listed and downloadable,
+whatever optional values are missing; no placeholder (such as "NA") is shown.
+
+**Dates (`updated_at`):** only `DD/MM/YYYY` is accepted: two-digit day and month, a
+four-digit year, and a date that exists in the calendar. Anything else — for example
+`2026-03-15`, `15-03-2026`, `5/3/2026`, `03/15/2026` or `31/02/2026` — is never guessed
+or corrected: the date is not shown, the file stays listed and downloadable, and the
+R console / server log shows a warning naming the data row, title and `file_path`
+(once per manifest version, not once per visitor). Empty dates produce no warning.
+
+**How `file_path` is resolved:** the app joins `data/Data_and_Files/` and the value of
 `file_path`, and offers that file for download under its own file name. Examples:
 
 | File on disk | `file_path` |
 |---|---|
-| `data/Data_&_Files/methods.pdf` | `methods.pdf` |
-| `data/Data_&_Files/reports/analysis_report.html` | `reports/analysis_report.html` |
-| `data/Data_&_Files/presentations/project_overview.pptx` | `presentations/project_overview.pptx` |
+| `data/Data_and_Files/methods.pdf` | `methods.pdf` |
+| `data/Data_and_Files/reports/analysis_report.html` | `reports/analysis_report.html` |
+| `data/Data_and_Files/presentations/project_overview.pptx` | `presentations/project_overview.pptx` |
 
 - Sub-folders are supported. Use forward slashes (`/`); backslashes work only on
   Windows.
 - Match the capitalisation of folder and file names exactly. Windows ignores case,
   but other systems do not.
-- Keep all files inside `data/Data_&_Files/`. Absolute paths (such as `C:/...`) are not
+- Keep all files inside `data/Data_and_Files/`. Absolute paths (such as `C:/...`) are not
   supported, and do not use `..` to point outside the folder.
 - If `file_path` is empty or does not point to an existing file, the entry is shown in
   grey with "Missing file" and cannot be downloaded.
 
-The example manifest uses the paths above (plus `tables/supplementary_tables.xlsx`).
-Its files are not included, so the entries appear as "Missing file" until you add the
-files or replace the rows in your local copy.
+The example manifest (`Data_and_Files_manifest.example.txt`) lists the three small
+example files in the same folder; the last row leaves all optional cells empty:
+
+| title | file_path | description | category | updated_at |
+|---|---|---|---|---|
+| Methods | `methods.example.txt` | Description of the experimental and computational methods. | Documentation | 01/01/2026 |
+| Analysis report | `analysis_report.example.txt` | Full report of the bioinformatic analysis. | Results | 01/01/2026 |
+| Project notes | `project_notes.example.txt` | | | |
+
+Replace these rows with the researcher's files in your local copy.
 
 ---
 
@@ -368,13 +410,15 @@ files or replace the rows in your local copy.
 | App fails at startup with `cannot open file 'data/home_info.txt'` | `data/home_info.txt` has not been created. Copy it from `data/home_info.example.txt` (Quick start, step 1) |
 | App fails at startup with `there is no package called ...` | Install the missing package (see [Requirements](#requirements)) |
 | Home page shows empty researcher/project | Field names in `home_info.txt` changed, or spaces used instead of a TAB |
-| Experiment design tab shows "Experiment design table not available" | `data/experiment_design.xlsx` is missing or misnamed |
-| Experiment design tab shows "Experiment design file could not be loaded." | `data/experiment_design.xlsx` is not a valid Excel workbook (the R console shows the reason). Save it again as `.xlsx` and reload the page |
-| Experiment design tab shows "Experiment design table is empty." | The first worksheet of `data/experiment_design.xlsx` has no content |
+| Experiment design tab shows "Experiment design table not available" | `data/experiment_design.txt` is missing or misnamed |
+| Experiment design tab shows "Experiment design file could not be loaded." | `data/experiment_design.txt` could not be read (the R console shows the reason). Fix the file and reload the page |
+| Experiment design tab shows "Experiment design table is empty." | `data/experiment_design.txt` has no content |
+| A table shows all values in one column, or columns are shifted | The file uses commas or spaces instead of TAB characters, or a value contains a TAB (see [Tab-delimited text files](#tab-delimited-text-files)) |
 | An assay column in the Experiment design table has no check marks | The column name is not exactly `RNAseq`, `Proteomics`, `Metabolomics` or `Lipidomics` (it is then shown with its plain values), or the cells do not contain exactly `YES` |
 | An omics tab is missing | Payload file name is not exactly `shiny_payload_<omics>.rds`, or it is not in `data/` |
 | MultiOmics tab is missing | Fewer than two of the four individual payloads are present |
-| MultiOmics tab shows "No relevant multiomics matching information…" | `Matching_genes_proteins.xlsx` is missing, its columns are not named `genes` and `proteins`, or its IDs do not match the RNA-seq and Proteomics payloads (see the warning in the R console) |
+| MultiOmics tab shows "No relevant multiomics matching information…" | `Matching_genes_proteins.txt` is missing, its columns are not named `genes` and `proteins`, or its IDs do not match the RNA-seq and Proteomics payloads (see the warning in the R console) |
 | A plot shows an error mentioning `DESeq2` or `limma` | Install the Bioconductor packages (see [Requirements](#requirements)) |
-| Data & Files entry shows "Missing file" | `file_path` does not point to an existing file under `data/Data_&_Files/`. Check folders, spelling, capitalisation and forward slashes |
+| Data & Files entry shows "Missing file" | `file_path` does not point to an existing file under `data/Data_and_Files/`. Check folders, spelling, capitalisation and forward slashes |
+| Data & Files entry shows no date, and the R console shows "invalid updated_at" | The date is not exactly `DD/MM/YYYY` or does not exist (the warning names the row). The file itself stays available |
 | Changes in `data/` are not visible | Restart the app (`home_info.txt`, payloads, matching table) or reload the browser page (experiment design, Data & Files manifest) |

@@ -44,13 +44,13 @@ app_server <- function(input, output, session) {
 
   # ---------- tab panel 2 - Experiment design ----------
   
-  # Load the experiment design Excel (sample annotations table)
-  excel_path <- "data/experiment_design.xlsx"
-  # An unreadable file (e.g. not a real .xlsx) must not end the session: keep the
+  # Load the experiment design (sample annotations table; tab-delimited TXT, all text)
+  design_path <- file.path("data", "experiment_design.txt")
+  # An unreadable file must not end the session: keep the
   # error object so the tab can show a message, and log the details for debugging.
-  experiment_design <- if (file.exists(excel_path)) {
-    tryCatch(read_excel(excel_path), error = function(e) {
-      warning("Could not read ", excel_path, ": ", conditionMessage(e), call. = FALSE)
+  experiment_design <- if (file.exists(design_path)) {
+    tryCatch(read_input_txt(design_path), error = function(e) {
+      warning("Could not read ", design_path, ": ", conditionMessage(e), call. = FALSE)
       e
     })
   } else NULL
@@ -61,13 +61,13 @@ app_server <- function(input, output, session) {
       need(!is.null(experiment_design), "Experiment design table not available"),
       need(!inherits(experiment_design, "error"), "Experiment design file could not be loaded.")
     )
-    # A first worksheet without any columns would otherwise render as an empty area
+    # A file without any columns would otherwise render as an empty area
     validate(need(ncol(experiment_design) > 0, "Experiment design table is empty."))
     
     df <- experiment_design
     assay_cols <- c("RNAseq", "Proteomics", "Metabolomics", "Lipidomics")
     
-    # Format whichever assay columns the workbook has; other columns are shown as-is
+    # Format whichever assay columns the file has; other columns are shown as-is
     present_assays <- intersect(assay_cols, colnames(df))
     
     # Replace YES with a green checkmark
@@ -93,7 +93,7 @@ app_server <- function(input, output, session) {
   
   # ---------- tab panel 3 - Data & Files ----------
   
-  # Read the documentation manifest (Excel / CSV) as a reactive object
+  # Read the documentation manifest (tab-delimited TXT) as a reactive object
   doc_manifest <- reactive({
     read_Data_and_Files_manifest(DOC_MANIFEST)
   })
@@ -123,11 +123,11 @@ app_server <- function(input, output, session) {
       )
     }
     
-    # 2) Categories in order of FIRST appearance in the Excel
+    # 2) Categories in order of FIRST appearance in the manifest
     cats <- df$category[!is.na(df$category)]
     cats <- cats[!duplicated(cats)]
-    
-    # 3) For each category, show ALL its files (even if scattered in Excel)
+
+    # 3) For each category, show ALL its files (even if scattered in the manifest)
     blocks_cat <- lapply(cats, function(cat) {
       sub <- df[!is.na(df$category) & df$category == cat, , drop = FALSE]
       if (nrow(sub) == 0) return(NULL)

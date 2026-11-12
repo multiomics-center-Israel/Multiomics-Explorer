@@ -1,0 +1,3 @@
+Methods (example)
+
+This is a synthetic example file for the Data & Files tab. Replace it with the real file and update the manifest.

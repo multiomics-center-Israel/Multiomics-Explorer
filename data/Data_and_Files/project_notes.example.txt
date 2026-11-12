@@ -1,0 +1,4 @@
+Project notes (example)
+
+This is a synthetic example file for the Data & Files tab. Replace it with the real file and update the manifest.
+In the example manifest this row leaves description, category and updated_at empty.

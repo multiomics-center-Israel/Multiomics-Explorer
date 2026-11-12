@@ -1,0 +1,9 @@
+SampleID	Group	Replicate	RNAseq	Proteomics	Metabolomics	Lipidomics
+S01	Control	1	YES	YES	YES	
+S02	Control	2	YES	YES	YES	
+S03	Control	3	YES	YES	YES	
+S04	Control	4	YES	YES		
+S05	Treatment	1	YES	YES	YES	
+S06	Treatment	2	YES	YES	YES	
+S07	Treatment	3	YES	YES	YES	
+S08	Treatment	4	YES	YES		
