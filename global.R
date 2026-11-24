@@ -280,6 +280,17 @@ if (file.exists(rds_path_metabolomics)) {
   rm(.drop_qc_cols)
 }
 
+# Metabolomics "Mummichog" sub-tab (ui.R): shown only when the metabolomics tab is
+# shown AND the payload's `mummichog` object has at least one contrast with a
+# usable result table (Summary / ORA / GSEA; stored plot objects are ignored).
+# Missing / NULL / empty / malformed objects hide it. Significance is deliberately
+# NOT a criterion.
+SHOW_MUMMICHOG <- isTRUE(SHOW_TAB$metabolomics) &&
+  mummichog_data_available_env(metabolomics_env)
+message("Metabolomics Mummichog tab: ", if (SHOW_MUMMICHOG)
+  paste0("shown (", length(mummichog_valid_contrasts(metabolomics_env)), " contrast(s))")
+  else "hidden")
+
 
 # ---------- tab panel 8 - MultiOmics ----------
 

@@ -1965,6 +1965,12 @@ label[for$='_fc_cutoff'] {
         ## (the §14 contract) is added upstream — no UI/server rewrite needed then.
         enrichment_panel_ui("metab_enrich"),
 
+        ## ---- Subtab: Mummichog (metabolomics only) ----
+        ## Pre-computed metabolomics_env$mummichog (functions_shiny.R:
+        ## mummichog_panel_ui / wire_mummichog; server side in server.R). Present
+        ## only when SHOW_MUMMICHOG (global.R) — a NULL item is dropped by bslib.
+        if (SHOW_MUMMICHOG) mummichog_panel_ui("metab_mumm"),
+
         ## ---- Subtab: Keyword Search ----
         bslib::nav_panel(
           "Keyword Search",

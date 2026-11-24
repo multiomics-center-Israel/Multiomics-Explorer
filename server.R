@@ -418,6 +418,10 @@ app_server <- function(input, output, session) {
     tabs_id   = "metab_tabs"
   )
 
+  ## ---- Subtab: Mummichog (Metabolomics only) ----
+  # Wired further down, after the Metabolite / Multi-Metabolite Explorers and the
+  # metabolomics Keyword Search: its Pathway Details hand-off needs mme_controller.
+
   ## ---- Subtab: Keyword Search (RNAseq) ----
   # Registered after wire_gene_explorer + wire_multi_gene_explorer above so the
   # post-nav selectize write lands after the Explorer's own choices resync.
@@ -1314,6 +1318,28 @@ app_server <- function(input, output, session) {
     single_selectize_id  = "metab_explorer_protein",
     multi_tab_label      = "Multi-Metabolite Explorer",
     multi_controller     = mme_controller
+  )
+
+  ## ---- Subtab: Mummichog (Metabolomics only) ----
+  # Displays the pre-computed metabolomics_env$mummichog. Safe when the tab is
+  # hidden (SHOW_MUMMICHOG = FALSE): its outputs are simply never shown.
+  # Registered AFTER the Explorers (same reason as Keyword Search above): the
+  # Pathway Details evidence table hands selected features to the Metabolite /
+  # Multi-Metabolite Explorer through wire_explorer_handoff(), whose deferred
+  # selectize write must run after the Explorer's own choices resync.
+  metab_mummichog_controller <- wire_mummichog(
+    session              = session,
+    input                = input,
+    output               = output,
+    env                  = metabolomics_env,
+    id_prefix            = "metab_mumm",
+    tabs_id              = "metab_tabs",
+    single_tab_label     = "Metabolite Explorer",
+    single_selectize_id  = "metab_explorer_protein",
+    multi_tab_label      = "Multi-Metabolite Explorer",
+    multi_controller     = mme_controller,
+    feature_label        = "metabolite",
+    feature_label_plural = "metabolites"
   )
 
   # Static "Normalization Method:" value shown under the title in the

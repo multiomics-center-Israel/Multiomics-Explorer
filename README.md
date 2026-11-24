@@ -298,6 +298,11 @@ shiny_payload_multiomics.rds
 - **RNAseq / Proteomics / Metabolomics / Lipidomics:** when the matching payload file
   exists. Only the file's presence is checked; analyses missing *inside* a payload show
   their own "not available" messages.
+- **Metabolomics → Mummichog** (sub-tab): when the metabolomics payload contains
+  Mummichog results with at least one usable Summary, ORA or GSEA table. Otherwise
+  the sub-tab is hidden and the rest of the Metabolomics tab works as usual. The
+  ORA and GSEA plots are drawn from the result tables; stored plot objects in the
+  payload are not needed.
 - **MultiOmics:** when **at least two** of the four individual payloads exist.
   `shiny_payload_multiomics.rds` is not required and is not counted.
 

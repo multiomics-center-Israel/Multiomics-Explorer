@@ -10027,3 +10027,1414 @@ wire_enrichment <- function(session, input, output, env, id_prefix, tabs_id,
        max_n = if (!is.null(mge_controller)) mge_controller$max_n else 100L)
 }
 
+
+# ==== Mummichog (metabolomics only) ==========================================
+# Displays the PRE-COMPUTED `mummichog` object of the metabolomics payload
+# (nothing is recomputed). Payload contract, per contrast (list name = contrast):
+#   title, subtitle, slug, summary_table, ora_table, gsea_table (+ legacy
+#   `table` = alias of ora_table), optional evidence tables and p_cutoff.
+# Any serialized ggplot objects in an entry (ora_plot / gsea_plot / legacy
+# `plot`) are IGNORED: the ORA / GSEA plots are rebuilt interactively from the
+# result tables, so payloads without the stored plots behave identically.
+# Layout reuses the Enrichment helpers (.enrich_nav_row, .enrich_title,
+# .enrich_section_h, .enrich_spin and the right-aligned download rows); the result
+# tables follow the Explorer Annotation table (render_feature_annot_dt()) and the
+# significance highlight follows the Explorer DE Statistics table. Enrichment and
+# Explorer code is untouched. Visibility (global.R SHOW_MUMMICHOG) depends on usable RESULTS
+# only -- never on whether any pathway is significant.
+
+# Significance highlighting mirrors the Explorer's DE Statistics table: the user
+# picks the measure (adjusted p-value / nominal p-value) and one cutoff; rows with
+# value < cutoff get ONE row tint -- the Explorer's own DE highlight colour
+# (render_de_stats_dt()). Nothing is filtered, removed or reordered.
+MUMMICHOG_SIG_DEFAULT <- 0.05            # default cutoff (as the Explorer's padj default)
+.MUMMICHOG_SIG_COLOUR <- "#f5d49a"       # = render_de_stats_dt() highlight tint
+# Hidden, non-searchable helper columns (excluded from the column chooser)
+# holding the p-values the highlight compares against the cutoff.
+.MUMMICHOG_P_NOM_COL <- ".mummichog_p_nominal"
+.MUMMICHOG_P_ADJ_COL <- ".mummichog_p_adjusted"
+
+#' A non-empty data.frame (>= 1 row and >= 1 column)? Never errors.
+#' @noRd
+.mummichog_is_table <- function(x) is.data.frame(x) && nrow(x) > 0L && ncol(x) > 0L
+
+#' Normalize one contrast entry into its usable components. Invalid / missing /
+#' empty components become NULL (title/subtitle -> NA). `ora_table` falls back to
+#' the legacy `table` alias only when `ora_table` itself is unusable. Stored plot
+#' objects are not read. Never errors.
+#' @noRd
+mummichog_entry_parts <- function(entry) {
+  out <- list(summary_table = NULL, ora_table = NULL, gsea_table = NULL,
+              title = NA_character_, subtitle = NA_character_,
+              # Pathway Details (optional; never part of the visibility rule):
+              # the three ORA evidence tables, the name -> Pathway ID overview, and
+              # whether the entry carries ANY evidence object at all (older
+              # payloads do not -> Pathway Details stays off, the tab is unchanged).
+              evidence_pathway = NULL, evidence_ec = NULL, evidence_feature = NULL,
+              overview_table = NULL, evidence_present = FALSE,
+              # cutoff of the plots' dashed reference line (upstream passes the
+              # Mummichog config p_cutoff to both plot functions; default 0.05)
+              p_cutoff = 0.05)
+  if (!is.list(entry) || is.data.frame(entry) || is.null(names(entry))) return(out)
+  get1 <- function(nm) if (nm %in% names(entry))
+    tryCatch(entry[[nm]], error = function(e) NULL) else NULL
+  tbl  <- function(x) if (.mummichog_is_table(x)) x else NULL
+  str1 <- function(x) {
+    if (!is.character(x) || length(x) < 1L || is.na(x[1]) || !nzchar(trimws(x[1])))
+      return(NA_character_)
+    trimws(x[1])
+  }
+  out$summary_table <- tbl(get1("summary_table"))
+  out$ora_table     <- tbl(get1("ora_table"))
+  if (is.null(out$ora_table)) out$ora_table <- tbl(get1("table"))
+  out$gsea_table    <- tbl(get1("gsea_table"))
+  out$title         <- str1(get1("title"))
+  out$subtitle      <- str1(get1("subtitle"))
+  out$evidence_pathway <- tbl(get1("evidence_pathway_table"))
+  out$evidence_ec      <- tbl(get1("evidence_ec_table"))
+  out$evidence_feature <- tbl(get1("evidence_feature_table"))
+  out$overview_table   <- tbl(get1("overview_table"))
+  pc <- suppressWarnings(as.numeric(get1("p_cutoff")))
+  if (length(pc) == 1L && is.finite(pc) && pc > 0 && pc < 1) out$p_cutoff <- pc
+  out$evidence_present <- any(c("evidence_pathway_table", "evidence_ec_table",
+                                "evidence_feature_table") %in% names(entry))
+  out
+}
+
+#' Does a normalized entry carry at least one usable result table?
+#' @noRd
+mummichog_parts_usable <- function(parts) {
+  if (!is.list(parts)) return(FALSE)
+  any(!vapply(parts[c("summary_table", "ora_table", "gsea_table")],
+              is.null, logical(1)))
+}
+
+#' Usable Mummichog contrasts of `env`, as a named list of normalized parts, in
+#' DE contrast order (`env$contrasts$Contrast_name`), with any remaining contrasts
+#' appended in payload order. Missing / NULL / empty / unnamed / malformed objects
+#' and unusable entries are dropped; a duplicated name keeps its first usable
+#' entry. Returns an empty list when nothing is usable. Never errors.
+#' @noRd
+mummichog_contrast_parts <- function(env) {
+  if (!is.environment(env) || !exists("mummichog", envir = env, inherits = FALSE))
+    return(list())
+  m <- tryCatch(get("mummichog", envir = env, inherits = FALSE), error = function(e) NULL)
+  if (!is.list(m) || is.data.frame(m) || length(m) == 0L || is.null(names(m)))
+    return(list())
+  res <- list()
+  for (i in seq_along(m)) {
+    nm <- names(m)[i]
+    if (is.na(nm) || !nzchar(nm) || nm %in% names(res)) next
+    p <- tryCatch(mummichog_entry_parts(m[[i]]), error = function(e) NULL)
+    if (mummichog_parts_usable(p)) res[[nm]] <- p
+  }
+  if (length(res) == 0L) return(list())
+  ref <- tryCatch({
+    ct <- get("contrasts", envir = env, inherits = FALSE)
+    if (is.data.frame(ct) && "Contrast_name" %in% names(ct)) as.character(ct$Contrast_name)
+    else character(0)
+  }, error = function(e) character(0))
+  ord <- c(intersect(ref, names(res)), setdiff(names(res), ref))
+  res[ord]
+}
+
+#' Names of the usable Mummichog contrasts (display order). Never errors.
+#' @noRd
+mummichog_valid_contrasts <- function(env) {
+  nm <- names(mummichog_contrast_parts(env))
+  if (is.null(nm)) character(0) else nm
+}
+
+#' Should the Mummichog tab be shown? TRUE iff at least one contrast carries a
+#' usable result. Significance is deliberately NOT considered. Never errors.
+#' @noRd
+mummichog_data_available_env <- function(env) length(mummichog_valid_contrasts(env)) > 0L
+
+#' Readable contrast label ("A_vs_B" -> "A vs B"); the original identifier stays
+#' the internal value.
+#' @noRd
+mummichog_contrast_label <- function(contrast) gsub("_vs_", " vs ", as.character(contrast), fixed = TRUE)
+
+#' Download filename: mummichog_<contrast>_<kind>.<ext> (no date, like Enrichment).
+#' @noRd
+mummichog_dl_filename <- function(contrast, kind, ext) {
+  ctx <- if (is.null(contrast) || !length(contrast)) "" else
+    gsub("[^A-Za-z0-9_.-]+", "_", as.character(contrast)[1])
+  if (is.na(ctx) || !nzchar(ctx)) ctx <- "contrast"
+  sprintf("mummichog_%s_%s.%s", ctx, kind, ext)
+}
+
+# ---- significance highlighting (display only; values untouched) ----
+#' Numeric column of `df` (NA vector when absent / non-numeric).
+#' @noRd
+.mummichog_num <- function(df, col) {
+  if (!is.data.frame(df) || !(col %in% names(df))) return(rep(NA_real_, NROW(df)))
+  suppressWarnings(as.numeric(df[[col]]))
+}
+
+#' Row-wise minimum ignoring NA (NA only when every value is NA).
+#' @noRd
+.mummichog_pmin <- function(...) suppressWarnings(pmin(..., na.rm = TRUE))
+
+#' Per-row p-values the highlight compares with the cutoff, for one table kind:
+#' list(nominal = <num>, adjusted = <num>), both of length nrow(df).
+#'   ora     : nominal = `p.value` (Fisher exact test, the p-value the ORA plot
+#'             shows); adjusted = `adj.p Holm FET` (Holm, family-wise error rate).
+#'   gsea    : nominal = `P.Value`; adjusted = `padj` (FDR).
+#'   summary : a pathway qualifies when EITHER method meets the cutoff on the
+#'             selected measure, i.e. the row-wise minimum of the two:
+#'             nominal  = min(ORA p.value, GSEA P.Value);
+#'             adjusted = min(ORA adj.p Holm FET, GSEA padj).
+#'             The summary carries `ORA p.value`, `GSEA P.Value`, `GSEA padj`
+#'             itself; `adj.p Holm FET` (and `p.value` if the summary lacks
+#'             `ORA p.value`) is matched from the contrast's ORA table by
+#'             `Pathway` -- no match -> NA (not highlighted on that method).
+#' @noRd
+mummichog_sig_pvalues <- function(kind, df, ora_df = NULL) {
+  n <- NROW(df)
+  switch(kind,
+    ora  = list(nominal  = .mummichog_num(df, "p.value"),
+                adjusted = .mummichog_num(df, "adj.p Holm FET")),
+    gsea = list(nominal  = .mummichog_num(df, "P.Value"),
+                adjusted = .mummichog_num(df, "padj")),
+    summary = {
+      ora_p <- .mummichog_num(df, "ORA p.value")
+      holm  <- rep(NA_real_, n)
+      if (is.data.frame(ora_df) && "Pathway" %in% names(ora_df) &&
+          "Pathway" %in% names(df)) {
+        idx  <- match(as.character(df$Pathway), as.character(ora_df$Pathway))
+        holm <- .mummichog_num(ora_df, "adj.p Holm FET")[idx]
+        if (!("ORA p.value" %in% names(df))) ora_p <- .mummichog_num(ora_df, "p.value")[idx]
+      }
+      list(nominal  = .mummichog_pmin(ora_p, .mummichog_num(df, "GSEA P.Value")),
+           adjusted = .mummichog_pmin(holm,  .mummichog_num(df, "GSEA padj")))
+    },
+    stop("unknown Mummichog table kind: ", kind))
+}
+
+#' Normalize the measure input ("pvalue" or, by default, "padj").
+#' @noRd
+mummichog_sig_mode <- function(x) {
+  if (length(x) == 1L && identical(as.character(x), "pvalue")) "pvalue" else "padj"
+}
+
+#' Normalize the cutoff input; NULL / NA / non-numeric fall back to the default
+#' (the Explorer's render_de_stats_dt() does the same).
+#' @noRd
+mummichog_sig_cutoff <- function(x) {
+  v <- suppressWarnings(as.numeric(x))
+  if (length(v) != 1L || is.na(v)) MUMMICHOG_SIG_DEFAULT else v
+}
+
+#' Logical vector: which rows are highlighted for this measure and cutoff
+#' (strict `<`, NA never highlighted). This is the R twin of the client-side
+#' rule in .mummichog_row_callback() (used for the legend counts and tests).
+#' @noRd
+mummichog_sig_hits <- function(pv, mode, cutoff) {
+  x <- if (identical(mummichog_sig_mode(mode), "pvalue")) pv$nominal else pv$adjusted
+  !is.na(x) & x < mummichog_sig_cutoff(cutoff)
+}
+
+#' Adjusted-measure option label per table: the Summary combines two corrections
+#' (explained by mummichog_summary_note()), ORA is Holm, GSEA is FDR.
+#' @noRd
+mummichog_padj_label <- function(kind) {
+  switch(kind, summary = "padj cutoff", ora = "padj cutoff (Holm)",
+         gsea = "padj cutoff (FDR)", stop("unknown Mummichog table kind: ", kind))
+}
+
+#' Measure selector + cutoff, built like the Explorer's build_de_cutoffs_ui()
+#' significance control (same `sig-mode-dropdown` label-dropdown markup, so the
+#' app's existing CSS and hover tooltip apply) without the linearFC input, which
+#' has no meaning for pathway tables. `kind` picks the adjusted-option label
+#' (mummichog_padj_label()); the option values stay "padj" / "pvalue".
+#' @noRd
+build_mummichog_sig_ui <- function(id_mode, id_cutoff, kind = "summary",
+                                   cutoff0 = MUMMICHOG_SIG_DEFAULT, mode0 = "padj") {
+  # Same outer flex + label-dropdown-over-numeric-box structure as
+  # build_de_cutoffs_ui(); a little wider for the "(Holm)" / "(FDR)" labels.
+  choices <- c("padj", "pvalue")
+  names(choices) <- c(mummichog_padj_label(kind), "p-value cutoff")
+  shiny::tags$div(
+    style = "display:flex; gap:14px; align-items:flex-end; flex-wrap:wrap;",
+    shiny::tags$div(
+      style = "width:150px;",
+      shiny::tags$div(
+        class = "sig-mode-dropdown",
+        shiny::selectInput(
+          inputId   = id_mode,
+          label     = NULL,
+          choices   = choices,
+          selected  = mummichog_sig_mode(mode0),
+          width     = "140px",
+          selectize = FALSE
+        )
+      ),
+      shiny::numericInput(id_cutoff, label = NULL, value = mummichog_sig_cutoff(cutoff0),
+                          min = 0, max = 1, step = 0.01, width = "100%")
+    )
+  )
+}
+
+#' Legend under each table (content of the Explorer-style legend box, which
+#' carries the 14px / 1.6 typography): the Explorer swatch in the single highlight
+#' colour + the explanatory sentence. The same for all three tables.
+#' @noRd
+mummichog_sig_legend <- function() {
+  shiny::tagList(
+    shiny::tags$span(style = sprintf(paste(
+      "display:inline-block;width:14px;height:14px;background-color:%s;",
+      "border:1px solid #aaa;margin-right:6px;"), .MUMMICHOG_SIG_COLOUR)),
+    "Rows highlighted in ", shiny::tags$b("orange"),
+    " indicate statistically significant pathways according to the selected cutoff.")
+}
+
+#' Extra sentence under the Summary controls: the Summary combines ORA and GSEA,
+#' so state which values are compared -- adjusted (GSEA FDR, ORA Holm) or nominal.
+#' @noRd
+mummichog_summary_note <- function(mode) {
+  txt <- if (identical(mummichog_sig_mode(mode), "pvalue"))
+    paste("A pathway is highlighted if either the GSEA or the ORA nominal p-value",
+          "meets the selected significance cutoff.")
+  else
+    paste("A pathway is highlighted if either GSEA (FDR-adjusted p-value) or ORA",
+          "(Holm-adjusted p-value) meets the selected significance cutoff.")
+  shiny::div(class = "text-muted", style = "font-size:14px; line-height:1.6; margin-top:6px;", txt)
+}
+
+#' Client-side row tint: on every draw, read the measure / cutoff inputs and tint
+#' rows whose hidden p-value is < cutoff (NA / missing never tinted; an empty or
+#' invalid cutoff falls back to the default, as on the server). Because the tint
+#' is applied on redraw instead of re-rendering the table, changing the measure
+#' or cutoff keeps the user's search, sort and page.
+#' @noRd
+.mummichog_row_callback <- function(id_mode, id_cutoff, idx_nom, idx_adj) {
+  DT::JS(sprintf(paste0(
+    "function(row, data) {",
+    " var m = $('#%s').val(); var t = parseFloat($('#%s').val());",
+    " if (isNaN(t)) t = %s;",
+    " var v = parseFloat(data[m === 'pvalue' ? %d : %d]);",
+    " $(row).css('background-color', (!isNaN(v) && v < t) ? '%s' : '');",
+    "}"),
+    id_mode, id_cutoff, format(MUMMICHOG_SIG_DEFAULT), idx_nom, idx_adj,
+    .MUMMICHOG_SIG_COLOUR))
+}
+
+#' Mummichog results DT, styled like the Explorer's Annotation table
+#' (render_feature_annot_dt(): class "compact stripe hover", 10 rows per page,
+#' search box, info + paging, scrollX, autoWidth off) plus the interactive
+#' significance tint. Shows the ORIGINAL table (all columns visible, original
+#' names, values and row order); the two p-value helper columns that drive the
+#' tint are hidden and unsearchable (they are never part of the downloads).
+#' `pv` = mummichog_sig_pvalues(); `id_mode`/`id_cutoff` = the table's own
+#' control input ids. `selection` = "single" when a row click opens Pathway
+#' Details (the default "none" keeps the table exactly as before).
+#' @noRd
+render_mummichog_dt <- function(df, pv = NULL, id_mode = NULL, id_cutoff = NULL,
+                                selection = "none") {
+  disp <- df
+  has_sig <- is.list(pv) && length(pv$nominal) == nrow(disp) &&
+    length(pv$adjusted) == nrow(disp) && !is.null(id_mode) && !is.null(id_cutoff)
+  opts <- list(
+    dom        = "ftip",
+    scrollX    = TRUE,
+    searching  = TRUE,
+    ordering   = TRUE,
+    paging     = TRUE,
+    pageLength = 10,
+    autoWidth  = FALSE,
+    order      = list()
+  )
+  if (has_sig) {
+    disp[[.MUMMICHOG_P_NOM_COL]] <- as.numeric(pv$nominal)
+    disp[[.MUMMICHOG_P_ADJ_COL]] <- as.numeric(pv$adjusted)
+    idx_nom <- ncol(disp) - 2L; idx_adj <- ncol(disp) - 1L   # 0-based JS indices
+    opts$columnDefs <- list(list(targets = c(idx_nom, idx_adj), visible = FALSE,
+                                 searchable = FALSE))
+    opts$rowCallback <- .mummichog_row_callback(id_mode, id_cutoff, idx_nom, idx_adj)
+  }
+  DT::datatable(disp, rownames = FALSE, selection = selection,
+                class = "compact stripe hover", options = opts)
+}
+
+#' Number of GSEA pathways with an undefined NES (absent from the GSEA plot).
+#' @noRd
+mummichog_gsea_n_undefined_nes <- function(df) {
+  if (!is.data.frame(df) || !("NES" %in% names(df))) return(0L)
+  sum(is.na(suppressWarnings(as.numeric(df$NES))))
+}
+
+# ---- Pathway Details: ORA evidence behind a clicked pathway ------------------
+# A row click in Summary / ORA / GSEA opens, below that table, the ORA evidence of
+# the pathway (matched by its exact NAME within the selected contrast): one row per
+# genuine Pathway x EmpiricalCompound x Feature relationship, built from
+# evidence_feature_table and supplemented with EC-level fields of
+# evidence_ec_table (joined on BOTH Pathway and EmpiricalCompound).
+# evidence_pathway_table supplies the summary line. Empirical compounds are
+# putative ion groupings, NOT identified metabolites: candidate names stay
+# labelled "(putative)" and the original annotation is shown next to them.
+MUMMICHOG_EVIDENCE_SENTENCE <- "ORA pathway evidence — putative compound assignments."
+MUMMICHOG_GSEA_EVIDENCE_NOTE <- paste(
+  "These are the features behind this pathway's ORA overlap. They are not the GSEA",
+  "leading edge and may not be the features driving the GSEA result.")
+MUMMICHOG_NO_EVIDENCE_MSG <- "No ORA evidence is available for this pathway (not tested by ORA)."
+MUMMICHOG_EVIDENCE_UNAVAILABLE_MSG <- "Detailed pathway evidence is not available for this contrast."
+MUMMICHOG_SELECT_INSTRUCTION <- "Select one or more features to open them in the Explorer."
+# Identifiers without which no safe join / navigation is possible.
+.MUMMICHOG_EV_REQUIRED <- c("Pathway", "EmpiricalCompound", "Feature")
+.MUMMICHOG_EV_KEYS     <- c("Pathway", "EmpiricalCompound")
+# Approved Shiny columns, in display order: display name -> c(source table, column).
+# "Link agreement" is the FEATURE-level Agreement (one feature-EC link); the
+# EC-level Agreement is a different quantity and goes to the download only.
+.MUMMICHOG_EV_VISIBLE <- list(
+  "Feature"                                 = c("feature", "Feature"),
+  "Empirical compound"                      = c("feature", "EmpiricalCompound"),
+  "Candidate metabolite name(s) (putative)" = c("feature", "Candidate metabolite name(s) (putative)"),
+  "Original annotation"                     = c("feature", "Original annotation"),
+  "Annotation confidence"                   = c("feature", "Annotation confidence"),
+  "Pathway candidate KEGG ID(s)"            = c("feature", "Pathway candidate(s) matched by feature"),
+  "Features in EC"                          = c("ec",      "# Features"),
+  "m/z"                                     = c("feature", "m/z"),
+  "RT"                                      = c("feature", "RT"),
+  "Polarity"                                = c("feature", "Polarity"),
+  "Adduct/ion"                              = c("feature", "Adduct/ion"),
+  "Feature p-value"                         = c("feature", "Feature p-value"),
+  "Feature log2FC (DE)"                     = c("feature", "Feature log2FC (DE)"),
+  "Link agreement"                          = c("feature", "Agreement"))
+
+#' Pathway Details state of one contrast's parts:
+#'   "absent"   - the entry carries no evidence object (older payload): details off,
+#'                result tables behave exactly as before;
+#'   "unusable" - evidence objects exist but the feature table is missing / empty
+#'                or lacks a required identifier: a click shows a short message;
+#'   "ok"       - evidence can be built.
+#' @noRd
+mummichog_evidence_status <- function(parts) {
+  if (!is.list(parts) || !isTRUE(parts$evidence_present)) return("absent")
+  ft <- parts$evidence_feature
+  if (!.mummichog_is_table(ft) || !all(.MUMMICHOG_EV_REQUIRED %in% names(ft)))
+    return("unusable")
+  "ok"
+}
+
+#' Pathway ID for an exact pathway name: overview_table (covers ORA- and GSEA-only
+#' pathways), falling back to the Summary table's own `Pathway ID`. NA when absent
+#' or ambiguous (one name mapping to several IDs). Never errors.
+#' @noRd
+mummichog_pathway_id <- function(parts, pathway) {
+  if (!is.list(parts) || length(pathway) != 1L || is.na(pathway)) return(NA_character_)
+  for (tb in list(parts$overview_table, parts$summary_table)) {
+    if (!is.data.frame(tb) || !all(c("Pathway", "Pathway ID") %in% names(tb))) next
+    ids <- as.character(tb$`Pathway ID`[as.character(tb$Pathway) %in% pathway])
+    ids <- unique(trimws(ids[!is.na(ids) & nzchar(trimws(ids))]))
+    if (length(ids) == 1L) return(ids)
+    if (length(ids) > 1L) return(NA_character_)
+  }
+  NA_character_
+}
+
+#' Unified ORA evidence of ONE pathway in ONE contrast (`parts` = that contrast's
+#' mummichog_entry_parts()). Returns a list:
+#'   status     "ok" | "none" (no evidence rows for this pathway) | "unavailable"
+#'   data       complete unified table (download "Evidence" sheet): Contrast,
+#'              Pathway, Pathway ID (when known), the approved columns, every other
+#'              feature-level column, then every EC-level column ("EC <name>")
+#'   display    the approved Shiny columns that exist, same rows / order as `data`
+#'   summary    the pathway's evidence_pathway_table row (NULL when unavailable)
+#'   sheet      "Pathway summary" sheet: Contrast, Pathway, Pathway ID + that row
+#'   pathway_id, ec_joined (EC-level fields added?), in_ora (pathway in ORA table?)
+#' Join contract: feature rows are the backbone (one row each, never collapsed,
+#' never dropped). EC fields are added with match() on the composite key
+#' (Pathway, EmpiricalCompound) -- many-to-one, so rows cannot multiply. If the
+#' EC table lacks the keys or repeats a key within the pathway, the EC fields are
+#' left out instead of guessing. Never errors.
+#' @noRd
+mummichog_pathway_evidence <- function(parts, pathway, contrast = NULL) {
+  pathway <- if (length(pathway) == 1L && !is.na(pathway)) as.character(pathway) else NA_character_
+  pid <- mummichog_pathway_id(parts, pathway)
+  ora <- if (is.list(parts)) parts$ora_table else NULL
+  in_ora <- is.data.frame(ora) && "Pathway" %in% names(ora) &&
+    pathway %in% as.character(ora$Pathway)
+  res <- list(status = "unavailable", data = NULL, display = NULL, summary = NULL,
+              sheet = NULL, pathway = pathway, pathway_id = pid, ec_joined = FALSE,
+              in_ora = in_ora)
+  if (is.na(pathway) || !identical(mummichog_evidence_status(parts), "ok")) return(res)
+
+  ft <- parts$evidence_feature
+  ft <- ft[!is.na(ft$Pathway) & as.character(ft$Pathway) == pathway, , drop = FALSE]
+  if (nrow(ft) == 0L) { res$status <- "none"; return(res) }
+  rownames(ft) <- NULL
+
+  # EC supplement: same pathway, composite key, unique on that key.
+  key <- function(d) paste(as.character(d$Pathway), as.character(d$EmpiricalCompound), sep = "\r")
+  ec <- parts$evidence_ec; ec_idx <- NULL
+  if (.mummichog_is_table(ec) && all(.MUMMICHOG_EV_KEYS %in% names(ec))) {
+    ec <- ec[!is.na(ec$Pathway) & as.character(ec$Pathway) == pathway, , drop = FALSE]
+    if (nrow(ec) > 0L && !anyDuplicated(key(ec))) ec_idx <- match(key(ft), key(ec))
+  }
+
+  cols <- list()
+  ctx_contrast <- if (length(contrast) == 1L && !is.na(contrast)) as.character(contrast) else NULL
+  if (!is.null(ctx_contrast)) cols[["Contrast"]] <- rep(ctx_contrast, nrow(ft))
+  cols[["Pathway"]] <- as.character(ft$Pathway)
+  if (!is.na(pid)) cols[["Pathway ID"]] <- rep(pid, nrow(ft))
+  used_ft <- "Pathway"
+  for (nm in names(.MUMMICHOG_EV_VISIBLE)) {
+    src <- .MUMMICHOG_EV_VISIBLE[[nm]]
+    if (src[1] == "feature" && src[2] %in% names(ft)) {
+      cols[[nm]] <- ft[[src[2]]]; used_ft <- c(used_ft, src[2])
+    } else if (src[1] == "ec" && !is.null(ec_idx) && src[2] %in% names(ec)) {
+      cols[[nm]] <- ec[[src[2]]][ec_idx]
+    }
+  }
+  for (nm in setdiff(names(ft), used_ft))                  # other feature columns
+    if (!(nm %in% names(cols))) cols[[nm]] <- ft[[nm]]
+  if (!is.null(ec_idx)) for (nm in setdiff(names(ec), c(.MUMMICHOG_EV_KEYS, "# Features"))) {
+    out_nm <- paste("EC", nm)                               # EC-level, e.g. "EC Agreement"
+    if (!(out_nm %in% names(cols))) cols[[out_nm]] <- ec[[nm]][ec_idx]
+  }
+  data <- as.data.frame(cols, check.names = FALSE, stringsAsFactors = FALSE)
+  if (nrow(data) != nrow(ft)) return(res)                  # cannot happen; never show it
+  vis <- intersect(names(.MUMMICHOG_EV_VISIBLE), names(data))
+
+  pw <- parts$evidence_pathway; srow <- NULL
+  if (is.data.frame(pw) && "Pathway" %in% names(pw)) {
+    hit <- which(!is.na(pw$Pathway) & as.character(pw$Pathway) == pathway)
+    if (length(hit) == 1L) srow <- pw[hit, , drop = FALSE]  # 0 or ambiguous -> no summary
+  }
+  sheet <- list()
+  if (!is.null(ctx_contrast)) sheet[["Contrast"]] <- ctx_contrast
+  sheet[["Pathway"]] <- pathway
+  if (!is.na(pid)) sheet[["Pathway ID"]] <- pid
+  sheet <- as.data.frame(sheet, check.names = FALSE, stringsAsFactors = FALSE)
+  if (!is.null(srow)) {
+    extra <- srow[, setdiff(names(srow), names(sheet)), drop = FALSE]
+    rownames(extra) <- NULL
+    if (ncol(extra)) sheet <- cbind(sheet, extra)
+  }
+
+  res$status <- "ok"; res$data <- data
+  res$display <- data[, vis, drop = FALSE]
+  res$summary <- srow; res$sheet <- sheet; res$ec_joined <- !is.null(ec_idx)
+  res
+}
+
+#' Unified evidence DT: the Explorer Annotation table (render_feature_annot_dt():
+#' compact stripe hover, search, sort, 10 per page, scrollX) with multiple-row
+#' selection; no significance tint. Display-only number formatting; the data
+#' (and the download) keep the original values.
+#' @noRd
+render_mummichog_evidence_dt <- function(disp) {
+  dt <- render_feature_annot_dt(disp, selection = "multiple")
+  if ("Feature p-value" %in% names(disp) && is.numeric(disp[["Feature p-value"]]))
+    dt <- DT::formatSignif(dt, "Feature p-value", digits = 3)
+  if ("Feature log2FC (DE)" %in% names(disp) && is.numeric(disp[["Feature log2FC (DE)"]]))
+    dt <- DT::formatRound(dt, "Feature log2FC (DE)", digits = 3)
+  dt
+}
+
+#' Distinct measured Feature IDs of the selected evidence rows. `rows` indexes the
+#' data frame given to renderDT (not the sorted / searched / paged view); indices
+#' outside the CURRENT table are ignored. Two rows of one feature (one feature in
+#' two ECs) count once.
+#' @noRd
+mummichog_selected_features <- function(disp, rows) {
+  if (!is.data.frame(disp) || !("Feature" %in% names(disp)) || nrow(disp) == 0L)
+    return(character(0))
+  rows <- suppressWarnings(as.integer(rows))
+  rows <- rows[!is.na(rows) & rows >= 1L & rows <= nrow(disp)]
+  out <- as.character(disp$Feature[rows]); out <- out[!is.na(out) & nzchar(out)]
+  unique(out)
+}
+
+#' Evidence download name: mummichog_<contrast>_<pathwayID>_evidence.xlsx (no
+#' date). Without a Pathway ID the sanitized pathway name is used, else "pathway".
+#' @noRd
+mummichog_evidence_filename <- function(contrast, pathway_id = NA, pathway = NULL) {
+  tag <- if (length(pathway_id) == 1L && !is.na(pathway_id) && nzchar(trimws(pathway_id)))
+    pathway_id else if (length(pathway) == 1L && !is.na(pathway)) pathway else ""
+  tag <- gsub("^_+|_+$", "", gsub("[^A-Za-z0-9_.-]+", "_", as.character(tag)))
+  tag <- substr(tag, 1L, 60L)
+  if (!nzchar(tag)) tag <- "pathway"
+  mummichog_dl_filename(contrast, paste0(tag, "_evidence"), "xlsx")
+}
+
+#' Feature-selection instruction above the evidence table: the Enrichment
+#' gene-table instruction (.explorer_instruction()) typography and spacing, with
+#' the Mummichog wording.
+#' @noRd
+mummichog_select_instruction <- function() {
+  shiny::div(MUMMICHOG_SELECT_INSTRUCTION,
+             style = "font-size:14px; font-weight:600; color:#2c3e50; margin:6px 0 10px;")
+}
+
+#' Pathway Details section shown below a results table (same frame and title as
+#' the Enrichment selected-term section; no summary metadata line -- the
+#' pathway-level summary is in the download only). `ev` =
+#' mummichog_pathway_evidence(); `ids` = list(dt, action, download) output ids.
+#' The extra GSEA sentence appears only for kind == "gsea"; the selection
+#' instruction only when the Explorer hand-off is wired (`handoff`).
+#' @noRd
+mummichog_details_ui <- function(kind, ev, ids, handoff = TRUE) {
+  frame <- function(...) shiny::div(
+    class = "mummichog-details",
+    style = "margin-top:18px; padding-top:14px; border-top:1px solid #e5e5e5;", ...)
+  msg <- function(txt) shiny::div(txt, style = "color:#888; padding:4px 0 8px;")
+  title <- .enrich_title(ev$pathway)
+  if (identical(ev$status, "unavailable"))
+    return(frame(title, msg(MUMMICHOG_EVIDENCE_UNAVAILABLE_MSG)))
+  if (identical(ev$status, "none"))
+    return(frame(title, msg(if (isTRUE(ev$in_ora))
+      "No ORA evidence is available for this pathway." else MUMMICHOG_NO_EVIDENCE_MSG)))
+  frame(
+    title,
+    .enrich_section_h(MUMMICHOG_EVIDENCE_SENTENCE, top = "4px"),
+    if (identical(kind, "gsea")) shiny::div(MUMMICHOG_GSEA_EVIDENCE_NOTE, class = "text-muted",
+      style = "font-size:13px; line-height:1.5; margin:0 0 8px;"),
+    if (isTRUE(handoff)) mummichog_select_instruction(),
+    DT::DTOutput(ids$dt),
+    shiny::div(style = "display:flex; justify-content:flex-end; margin-top:8px;",
+               shiny::uiOutput(ids$action)),
+    shiny::div(style = "display:flex; justify-content:flex-end; margin-top:8px;",
+               shiny::downloadButton(ids$download, "Download table")))
+}
+
+# Selected-row style for the three RESULTS tables only: DataTables paints a
+# selected row with an opaque blue fill + white text (and DT's extra CSS adds an
+# opaque #b0bed9 cell background), which would hide the orange significance
+# tint painted on the row. Here the selected cells are transparent, with a light
+# translucent overlay plus a blue top/bottom rule, so the tint stays visible.
+.MUMMICHOG_RESULTS_CSS <- paste(
+  ".mummichog-results table.dataTable > tbody > tr.selected > *,",
+  ".mummichog-results table.dataTable > tbody > tr.selected:hover > * {",
+  " background-color: transparent !important;",
+  " box-shadow: inset 0 2px 0 #0d6efd, inset 0 -2px 0 #0d6efd,",
+  " inset 0 0 0 9999px rgba(13, 110, 253, 0.14) !important; color: inherit !important; }")
+
+# ---- Interactive ORA / GSEA plots (native Plotly) -----------------------------
+# Rebuilt from ora_table / gsea_table so a point can be clicked into Pathway
+# Details. Fidelity rule: the ORIGINAL pipeline plots are the reference
+# (multiomics-core plot_mummichog_bubble() and plot_mummichog_gsea_scatter()).
+# Their data preparation is ported verbatim below; their ggplot (points, lines,
+# scales, labels, theme_minimal) is rebuilt WITHOUT the ggrepel labels and then
+# ggplot2 itself supplies every visual number the Plotly version uses: per-point
+# fill colours and sizes, axis ranges / breaks / labels (ggplot_build), and the
+# plot margins, title / axis-title positions and legend geometry (the laid-out
+# gtable, in 1/72-inch units = CSS px at the 72 dpi of renderPlot). Intentional
+# difference: no permanent pathway labels -- the name is shown on hover.
+.MUMMICHOG_PLOT_HEIGHT <- 600L                 # plot height in px (as the pipeline figure)
+.MUMMICHOG_PLOT_FONT   <- "Arial, Helvetica, sans-serif"   # R's "sans"
+.MUMMICHOG_SELECT_LINE <- list(color = "#0d6efd", width = 2)  # table-selection blue
+# Per-kind constants of the upstream functions.
+.MUMMICHOG_PLOT_STYLE <- list(
+  ora  = list(stroke = 0.3, colour = "grey20", alpha = 0.9, size_range = c(2, 10),
+              x_lab = "Enrichment ratio  (overlap / pathway size)", y_lab = "-log10(p-value)",
+              size_name = "pathway size", fill_name = "-log10(p)"),
+  gsea = list(stroke = 0.4, colour = "grey25", alpha = 0.9, size_range = c(1, 5),
+              x_lab = "NES  (normalized enrichment score)", y_lab = "-log10(GSEA p-value)",
+              size_name = "Significance\nsqrt(-log10 p)", fill_name = "NES"))
+
+#' ORA plot data, as plot_mummichog_bubble() prepares it (p = the nominal Fisher
+#' `p.value`; enrichment ratio recomputed from the counts -- the table's
+#' `Enrichment ratio` is rounded to 3 decimals; rows without a finite p or a
+#' positive pathway size are dropped, as upstream). `padj` = `adj.p Holm FET`
+#' (hover only). NULL when required columns are missing or nothing is left.
+#' @noRd
+mummichog_ora_plot_data <- function(df) {
+  need <- c("Pathway", "Overlap", "Pathway size", "p.value")
+  if (!.mummichog_is_table(df) || !all(need %in% names(df))) return(NULL)
+  out <- data.frame(pathway      = as.character(df$Pathway),
+                    overlap_size = .mummichog_num(df, "Overlap"),
+                    pathway_size = .mummichog_num(df, "Pathway size"),
+                    p            = .mummichog_num(df, "p.value"),
+                    padj         = .mummichog_num(df, "adj.p Holm FET"),
+                    stringsAsFactors = FALSE)
+  out <- out[is.finite(out$p) & is.finite(out$pathway_size) & out$pathway_size > 0, , drop = FALSE]
+  if (nrow(out) == 0L) return(NULL)
+  out$enrichment_ratio <- out$overlap_size / out$pathway_size
+  out$neg_log10_p <- -log10(pmax(out$p, .Machine$double.eps))
+  rownames(out) <- NULL
+  out
+}
+
+#' GSEA plot data, as plot_mummichog_gsea_scatter() prepares it (signed NES;
+#' p = nominal `P.Value`; rows with an undefined NES or p are dropped;
+#' significance_size = sqrt(-log10 p), MetaboAnalyst's radi.vec). `padj` = the
+#' FDR `padj` (hover only). NULL when required columns are missing / no rows.
+#' @noRd
+mummichog_gsea_plot_data <- function(df) {
+  need <- c("Pathway", "NES", "P.Value")
+  if (!.mummichog_is_table(df) || !all(need %in% names(df))) return(NULL)
+  out <- data.frame(pathway = as.character(df$Pathway),
+                    NES     = .mummichog_num(df, "NES"),
+                    p       = .mummichog_num(df, "P.Value"),
+                    padj    = .mummichog_num(df, "padj"),
+                    stringsAsFactors = FALSE)
+  out <- out[is.finite(out$NES) & is.finite(out$p), , drop = FALSE]
+  if (nrow(out) == 0L) return(NULL)
+  out$neg_log10_p <- -log10(pmax(out$p, .Machine$double.eps))
+  out$significance_size <- sqrt(out$neg_log10_p)
+  rownames(out) <- NULL
+  out
+}
+
+#' The upstream ggplot without its ggrepel labels (labels do not change the
+#' scales, ranges or layout): same layers, scales, labels and theme. Used only
+#' as the measuring reference for the Plotly version.
+#' @noRd
+.mummichog_ref_ggplot <- function(kind, df, p_cutoff = 0.05, title = NULL, subtitle = NULL) {
+  st <- .MUMMICHOG_PLOT_STYLE[[kind]]
+  ref_lines <- list(
+    ggplot2::geom_hline(yintercept = -log10(p_cutoff), linetype = "dashed", colour = "grey50"),
+    ggplot2::annotate("text", x = Inf, y = -log10(p_cutoff), label = sprintf("p = %g", p_cutoff),
+                      hjust = 1.05, vjust = -0.5, size = 3, colour = "grey40"))
+  if (identical(kind, "ora")) {
+    g <- ggplot2::ggplot(df, ggplot2::aes(x = .data$enrichment_ratio, y = .data$neg_log10_p)) +
+      ref_lines +
+      ggplot2::geom_point(ggplot2::aes(size = .data$pathway_size, fill = .data$neg_log10_p),
+                          shape = 21, colour = st$colour, stroke = st$stroke, alpha = st$alpha) +
+      ggplot2::scale_fill_distiller(palette = "YlOrRd", direction = 1, name = st$fill_name) +
+      ggplot2::scale_size_continuous(range = st$size_range, name = st$size_name)
+  } else {
+    lim <- max(abs(df$NES), na.rm = TRUE)
+    g <- ggplot2::ggplot(df, ggplot2::aes(x = .data$NES, y = .data$neg_log10_p)) +
+      ggplot2::geom_vline(xintercept = 0, colour = "grey80") +
+      ref_lines +
+      ggplot2::geom_point(ggplot2::aes(size = .data$significance_size, fill = .data$NES),
+                          shape = 21, colour = st$colour, stroke = st$stroke, alpha = st$alpha) +
+      ggplot2::scale_fill_gradient2(low = "#458B00", mid = "#fffee0", high = "#7f0000",
+                                    midpoint = 0, limits = c(-lim, lim), name = st$fill_name) +
+      ggplot2::scale_size_continuous(range = st$size_range, name = st$size_name)
+  }
+  g + ggplot2::labs(title = title, subtitle = subtitle, x = st$x_lab, y = st$y_lab) +
+    ggplot2::theme_minimal() +
+    ggplot2::theme(plot.title    = ggplot2::element_text(face = "bold", hjust = 0.5),
+                   plot.subtitle = ggplot2::element_text(hjust = 0.5))
+}
+
+# ggplot size (mm) / stroke -> CSS px at 72 dpi. A shape-21 point is a circle of
+# diameter 0.75 x fontsize, fontsize = size * .pt + stroke * .stroke / 2 (R
+# graphics engine + GeomPoint); its outline lwd = stroke * .stroke / 2, and one
+# lwd unit is 1/96 inch = 0.75 px.
+.mummichog_point_px <- function(size, stroke) 0.75 * (size * ggplot2::.pt + stroke * ggplot2::.stroke / 2)
+.mummichog_stroke_px <- function(stroke) 0.75 * stroke * ggplot2::.stroke / 2
+.mummichog_lwd_px <- function(linewidth = 0.5) 0.75 * linewidth * ggplot2::.pt
+.mummichog_col <- function(x) {                       # any R colour -> "#RRGGBB"
+  m <- grDevices::col2rgb(x); grDevices::rgb(m[1, ], m[2, ], m[3, ], maxColorValue = 255)
+}
+
+#' Legend + layout geometry of a ggplot, measured on its laid-out gtable (px).
+#' Returns margins (l, r, t, b), title / subtitle top edges, the axis-title
+#' offsets, and for the right-hand guide box: its offset from the panel's right
+#' edge, total height (it is centred on the panel), and per guide the boxes of
+#' the title, keys, labels and colour bar. NULL pieces when not found.
+#' @noRd
+.mummichog_gg_geometry <- function(g) {
+  old <- grDevices::dev.cur()
+  grDevices::pdf(NULL, width = 12, height = .MUMMICHOG_PLOT_HEIGHT / 72)
+  on.exit({ grDevices::dev.off(); if (old > 1L) grDevices::dev.set(old) }, add = TRUE)
+  gt <- ggplot2::ggplotGrob(g)
+  cw <- function(u) grid::convertWidth(u, "bigpts", valueOnly = TRUE)
+  ch <- function(u) grid::convertHeight(u, "bigpts", valueOnly = TRUE)
+  W <- cw(gt$widths); H <- ch(gt$heights); L <- gt$layout
+  cell <- function(nm) { i <- which(L$name == nm); if (length(i)) L[i[1], ] else NULL }
+  span <- function(v, from, to) if (to < from) 0 else sum(v[from:to])
+  pan <- cell("panel")
+  geo <- list(margin = c(l = span(W, 1, pan$l - 1), r = span(W, pan$r + 1, length(W)),
+                         t = span(H, 1, pan$t - 1), b = span(H, pan$b + 1, length(H))))
+  ti <- cell("title"); su <- cell("subtitle"); xl <- cell("xlab-b"); yl <- cell("ylab-l")
+  geo$title_top    <- if (!is.null(ti)) span(H, 1, ti$t - 1)
+  geo$subtitle_top <- if (!is.null(su)) span(H, 1, su$t - 1)
+  # axis titles sit at the outer edge of their cells (vjust = 1 + inner margin)
+  geo$xlab_bottom  <- if (!is.null(xl)) span(H, pan$b + 1, xl$b)    # below panel bottom
+  geo$ylab_left    <- if (!is.null(yl)) span(W, yl$l, pan$l - 1)    # left of panel left
+  gbc <- cell("guide-box-right"); gb <- if (!is.null(gbc)) gt$grobs[[which(L$name == "guide-box-right")[1]]]
+  if (inherits(gb, "gtable")) {
+    gw <- cw(gb$widths); gh <- ch(gb$heights)
+    box <- list(x0 = span(W, pan$r + 1, gbc$l - 1), height = sum(gh), guides = list())
+    for (i in which(gb$layout$name == "guides")) {
+      gg <- gb$grobs[[i]]; if (!inherits(gg, "gtable")) next
+      ox <- span(gw, 1, gb$layout$l[i] - 1); oy <- span(gh, 1, gb$layout$t[i] - 1)
+      ww <- cw(gg$widths); hh <- ch(gg$heights); gl <- gg$layout
+      rect <- function(j) c(x = ox + span(ww, 1, gl$l[j] - 1), y = oy + span(hh, 1, gl$t[j] - 1),
+                            w = span(ww, gl$l[j], gl$r[j]), h = span(hh, gl$t[j], gl$b[j]))
+      items <- lapply(seq_len(nrow(gl)), rect); names(items) <- gl$name
+      box$guides[[length(box$guides) + 1L]] <- items
+    }
+    geo$legend <- box
+  }
+  geo
+}
+
+#' Everything the Plotly plot needs, measured on the reference ggplot: the data
+#' (with each point's exact fill colour and px diameter), axis ranges / breaks /
+#' labels, reference lines, legend contents and layout geometry. NULL (never an
+#' error) when the table cannot support the plot.
+#' @noRd
+mummichog_plot_spec <- function(kind, table, p_cutoff = 0.05, title = NULL, subtitle = NULL) {
+  tryCatch({
+    df <- switch(kind, ora = mummichog_ora_plot_data(table),
+                 gsea = mummichog_gsea_plot_data(table), NULL)
+    if (is.null(df)) return(NULL)
+    if (!(length(p_cutoff) == 1L && is.finite(p_cutoff) && p_cutoff > 0 && p_cutoff < 1)) p_cutoff <- 0.05
+    title    <- if (length(title) == 1L && !is.na(title)) title else NULL
+    subtitle <- if (length(subtitle) == 1L && !is.na(subtitle)) subtitle else NULL
+    st <- .MUMMICHOG_PLOT_STYLE[[kind]]
+    g <- .mummichog_ref_ggplot(kind, df, p_cutoff, title, subtitle)
+    b <- suppressWarnings(ggplot2::ggplot_build(g))
+    pts <- b$data[[which(vapply(g$layers, function(l) inherits(l$geom, "GeomPoint"), TRUE))[1]]]
+    if (nrow(pts) != nrow(df)) return(NULL)
+    df$fill    <- .mummichog_col(pts$fill)
+    df$size_mm <- pts$size
+    df$size_px <- .mummichog_point_px(pts$size, st$stroke)
+    pp <- b$layout$panel_params[[1]]
+    ax <- function(a) {
+      vs <- pp[[a]]; br <- vs$get_breaks(); lab <- vs$get_labels(br); ok <- !is.na(br)
+      mn <- vs$get_breaks_minor(); mn <- mn[!is.na(mn) & !(mn %in% br[ok])]
+      list(range = pp[[paste0(a, ".range")]], breaks = br[ok], labels = as.character(lab[ok]), minor = mn)
+    }
+    sc <- function(a) b$plot$scales$get_scales(a)
+    # legend breaks = the scale's breaks inside its limits (what the guide draws)
+    in_lim <- function(br, lim) { eps <- 1e-9 * max(1, abs(lim)); br[!is.na(br) & br >= lim[1] - eps & br <= lim[2] + eps] }
+    fsc <- sc("fill"); lims <- fsc$get_limits(); fbr <- in_lim(fsc$get_breaks(), lims)
+    ramp_v <- seq(lims[1], lims[2], length.out = 64L)
+    ssc <- sc("size"); sbr <- in_lim(ssc$get_breaks(), ssc$get_limits())
+    list(kind = kind, data = df, p_cutoff = p_cutoff, title = title, subtitle = subtitle,
+         x = ax("x"), y = ax("y"),
+         fill = list(name = st$fill_name, limits = lims, breaks = fbr, labels = as.character(fsc$get_labels(fbr)),
+                     ramp = .mummichog_col(fsc$map(ramp_v))),
+         size = list(name = st$size_name, breaks = sbr, labels = as.character(ssc$get_labels(sbr)),
+                     px = .mummichog_point_px(ssc$map(sbr), st$stroke)),
+         point = list(colour = .mummichog_col(st$colour), alpha = st$alpha,
+                      line_px = .mummichog_stroke_px(st$stroke)),
+         geometry = .mummichog_gg_geometry(g))
+  }, error = function(e) NULL)
+}
+
+#' Hover text: pathway name + nominal and adjusted p-values (ORA: Holm; GSEA:
+#' FDR), up to 5 significant digits (the tables' own precision); HTML-escaped.
+#' Several pathways can sit at EXACTLY the same position (identical counts and
+#' p-values; in GSEA the undefined-ES fallback rows) and the top point hides the
+#' others, so each point's text also lists the other pathways at its position.
+#' The click opens the pathway named first (the hovered point).
+#' @noRd
+mummichog_plot_hover <- function(kind, df) {
+  f <- function(x) ifelse(is.na(x), "not available", trimws(formatC(x, digits = 5, format = "g")))
+  esc <- function(x) gsub(">", "&gt;", gsub("<", "&lt;", gsub("&", "&amp;", x, fixed = TRUE), fixed = TRUE), fixed = TRUE)
+  adj <- if (identical(kind, "ora")) "Holm-adjusted p-value" else "FDR"
+  main <- sprintf("Pathway: %s<br>Nominal p-value: %s<br>%s: %s", esc(df$pathway), f(df$p), adj, f(df$padj))
+  xv <- if (identical(kind, "ora")) df$enrichment_ratio else df$NES
+  if (is.null(xv) || is.null(df$neg_log10_p)) return(main)
+  pos <- paste(format(xv, digits = 15), format(df$neg_log10_p, digits = 15))
+  short <- sprintf("%s (nominal p-value: %s; %s: %s)", esc(df$pathway), f(df$p), adj, f(df$padj))
+  vapply(seq_along(main), function(i) {
+    o <- setdiff(which(pos == pos[i]), i)
+    if (!length(o)) return(main[i])
+    paste0(main[i], "<br><br>Also at this position (select in the table):<br>",
+           paste(short[o], collapse = "<br>"))
+  }, character(1))
+}
+
+#' Per-point outline: the original thin outline everywhere, a thin blue ring on
+#' the selected pathway only (fill colour and size untouched).
+#' @noRd
+mummichog_plot_outline <- function(spec, selected = NULL) {
+  n <- nrow(spec$data); sel <- if (length(selected) == 1L) spec$data$pathway %in% selected else rep(FALSE, n)
+  list(color = ifelse(sel, .MUMMICHOG_SELECT_LINE$color, spec$point$colour),
+       width = ifelse(sel, .MUMMICHOG_SELECT_LINE$width, spec$point$line_px))
+}
+
+#' Click key of a point: "<contrast>\t<pathway>" (a click from another contrast's
+#' plot can never select a pathway in the current one).
+#' @noRd
+mummichog_plot_key <- function(contrast, pathway) paste0(as.character(contrast), "\t", pathway)
+
+#' Native Plotly version of the original plot (see the section note): one
+#' markers trace (exact fills, px sizes, the original outline, alpha), the
+#' original grid / reference lines / annotation, titles and both legends drawn
+#' at the measured positions. `source` = the plotly event source id.
+#' @noRd
+mummichog_plotly <- function(spec, source, contrast, selected = NULL) {
+  d <- spec$data; geo <- spec$geometry; mg <- geo$margin; fnt <- .MUMMICHOG_PLOT_FONT
+  ol <- mummichog_plot_outline(spec, selected)
+  grid_px <- .mummichog_lwd_px(0.5); grey92 <- "#EBEBEB"
+  shapes <- list(); ann <- list()
+  add_shape <- function(s) shapes[[length(shapes) + 1L]] <<- s
+  add_ann <- function(a) ann[[length(ann) + 1L]] <<- c(a, list(showarrow = FALSE))
+  # minor grid (plotly.js 2.11 has no minor gridlines): thin data-space lines
+  for (v in spec$x$minor) add_shape(list(type = "line", layer = "below", xref = "x", yref = "paper",
+    x0 = v, x1 = v, y0 = 0, y1 = 1, line = list(color = grey92, width = grid_px / 2)))
+  for (v in spec$y$minor) add_shape(list(type = "line", layer = "below", xref = "paper", yref = "y",
+    x0 = 0, x1 = 1, y0 = v, y1 = v, line = list(color = grey92, width = grid_px / 2)))
+  # reference lines (drawn under the points, as in the ggplot layer order)
+  if (identical(spec$kind, "gsea")) add_shape(list(type = "line", layer = "below", xref = "x", yref = "paper",
+    x0 = 0, x1 = 0, y0 = 0, y1 = 1, line = list(color = .mummichog_col("grey80"), width = grid_px)))
+  yc <- -log10(spec$p_cutoff); dash <- sprintf("%.2fpx,%.2fpx", 4 * grid_px, 4 * grid_px)
+  add_shape(list(type = "line", layer = "below", xref = "paper", yref = "y", x0 = 0, x1 = 1,
+                 y0 = yc, y1 = yc, line = list(color = .mummichog_col("grey50"), width = grid_px, dash = dash)))
+  p_txt <- 3 * ggplot2::.pt
+  add_ann(list(text = sprintf("p = %g", spec$p_cutoff), xref = "paper", x = 1, xanchor = "right",
+               xshift = -0.05 * nchar(sprintf("p = %g", spec$p_cutoff)) * p_txt * 0.5,
+               yref = "y", y = yc, yanchor = "bottom", yshift = -1,
+               font = list(family = fnt, size = p_txt, color = .mummichog_col("grey40"))))
+  # titles and axis titles at the measured ggplot positions
+  if (!is.null(spec$title) && !is.null(geo$title_top))
+    add_ann(list(text = sprintf("<b>%s</b>", spec$title), xref = "paper", x = 0.5, xanchor = "center",
+                 yref = "paper", y = 1, yanchor = "top", yshift = mg[["t"]] - geo$title_top,
+                 font = list(family = fnt, size = 11 * 1.2, color = "#000000")))
+  if (!is.null(spec$subtitle) && !is.null(geo$subtitle_top))
+    add_ann(list(text = spec$subtitle, xref = "paper", x = 0.5, xanchor = "center",
+                 yref = "paper", y = 1, yanchor = "top", yshift = mg[["t"]] - geo$subtitle_top,
+                 font = list(family = fnt, size = 11, color = "#000000")))
+  st <- .MUMMICHOG_PLOT_STYLE[[spec$kind]]
+  if (!is.null(geo$xlab_bottom))
+    add_ann(list(text = st$x_lab, xref = "paper", x = 0.5, xanchor = "center", yref = "paper", y = 0,
+                 yanchor = "bottom", yshift = -geo$xlab_bottom, font = list(family = fnt, size = 11, color = "#000000")))
+  if (!is.null(geo$ylab_left))
+    add_ann(list(text = st$y_lab, textangle = -90, xref = "paper", x = 0, xanchor = "left",
+                 xshift = -geo$ylab_left, yref = "paper", y = 0.5, yanchor = "middle",
+                 font = list(family = fnt, size = 11, color = "#000000")))
+  # legends (size keys, then the colour bar), measured on the ggplot guide box
+  lg <- geo$legend
+  if (!is.null(lg)) {
+    top <- lg$height / 2                       # guide box is centred on the panel
+    px_x <- function(x) lg$x0 + x; px_y <- function(y) top - y
+    txt <- function(text, x, y, size, yanchor = "top") add_ann(list(
+      text = gsub("\n", "<br>", text, fixed = TRUE), xref = "paper", x = 1, xanchor = "left",
+      xshift = px_x(x), yref = "paper", y = 0.5, yanchor = yanchor, yshift = px_y(y), align = "left",
+      font = list(family = fnt, size = size, color = "#000000")))
+    pxshape <- function(type, x0, x1, y0, y1, ...) add_shape(c(list(type = type, xref = "paper", yref = "paper",
+      xsizemode = "pixel", ysizemode = "pixel", xanchor = 1, yanchor = 0.5,
+      x0 = px_x(x0), x1 = px_x(x1), y0 = px_y(y0), y1 = px_y(y1)), list(...)))
+    for (gd in lg$guides) {
+      if (!is.null(gd$bar)) {                  # colour bar guide
+        bar <- gd$bar; n <- length(spec$fill$ramp)
+        if (!is.null(gd$title)) txt(spec$fill$name, gd$title[["x"]], gd$title[["y"]], 11)
+        for (j in seq_len(n)) {             # slices overlap 0.5 px: no anti-aliasing seams
+          y_lo <- bar[["y"]] + bar[["h"]] * (1 - (j - 1) / n)
+          y_hi <- max(bar[["y"]], bar[["y"]] + bar[["h"]] * (1 - j / n) - if (j < n) 0.5 else 0)
+          pxshape("rect", bar[["x"]], bar[["x"]] + bar[["w"]], y_lo, y_hi, fillcolor = spec$fill$ramp[j],
+                  line = list(width = 0), layer = "above")
+        }
+        rel <- (spec$fill$breaks - spec$fill$limits[1]) / diff(spec$fill$limits)
+        lab <- gd[grep("^label", names(gd))][[1]]
+        for (j in seq_along(rel)) {
+          yy <- bar[["y"]] + bar[["h"]] * (1 - rel[j]); tl <- 0.2 * bar[["w"]]
+          pxshape("line", bar[["x"]], bar[["x"]] + tl, yy, yy, line = list(color = "#FFFFFF", width = grid_px / 2))
+          pxshape("line", bar[["x"]] + bar[["w"]] - tl, bar[["x"]] + bar[["w"]], yy, yy,
+                  line = list(color = "#FFFFFF", width = grid_px / 2))
+          if (!is.null(lab)) txt(spec$fill$labels[j], lab[["x"]] + 5.5, yy, 8.8, yanchor = "middle")
+        }
+      } else {                                 # size legend: hollow keys + labels
+        if (!is.null(gd$title)) txt(spec$size$name, gd$title[["x"]], gd$title[["y"]], 11)
+        keys <- gd[grep("^key-.*-bg$", names(gd))]; labs <- gd[grep("^label", names(gd))]
+        keys <- keys[order(vapply(keys, `[[`, 0, "y"))]; labs <- labs[order(vapply(labs, `[[`, 0, "y"))]
+        for (j in seq_len(min(length(keys), length(spec$size$px)))) {
+          k <- keys[[j]]; cx <- k[["x"]] + k[["w"]] / 2; cy <- k[["y"]] + k[["h"]] / 2; r <- spec$size$px[j] / 2
+          pxshape("circle", cx - r, cx + r, cy - r, cy + r, fillcolor = "rgba(0,0,0,0)", opacity = spec$point$alpha,
+                  line = list(color = spec$point$colour, width = spec$point$line_px), layer = "above")
+          if (j <= length(labs)) txt(spec$size$labels[j], labs[[j]][["x"]] + 5.5, cy, 8.8, yanchor = "middle")
+        }
+      }
+    }
+  }
+  axis <- function(a) list(range = a$range, tickmode = "array", tickvals = a$breaks, ticktext = a$labels,
+    showgrid = TRUE, gridcolor = grey92, gridwidth = grid_px, zeroline = FALSE, showline = FALSE,
+    ticks = "", tickfont = list(family = fnt, size = 8.8, color = "#4D4D4D"), title = list(text = ""),
+    automargin = FALSE)
+  p <- plotly::plot_ly(type = "scatter", mode = "markers", source = source,
+    x = d[[if (identical(spec$kind, "ora")) "enrichment_ratio" else "NES"]], y = d$neg_log10_p,
+    customdata = mummichog_plot_key(contrast, d$pathway), text = mummichog_plot_hover(spec$kind, d),
+    hovertemplate = "%{text}<extra></extra>", showlegend = FALSE,
+    marker = list(symbol = "circle", size = d$size_px, color = d$fill, opacity = spec$point$alpha,
+                  line = list(color = ol$color, width = ol$width)),
+    hoverlabel = list(bgcolor = "#FFFFFF", bordercolor = "#999999", align = "left",
+                      font = list(family = fnt, size = 12, color = "#333333")))
+  p <- plotly::layout(p, xaxis = axis(spec$x), yaxis = axis(spec$y), shapes = shapes, annotations = ann,
+    margin = list(l = mg[["l"]], r = mg[["r"]], t = mg[["t"]], b = mg[["b"]], pad = 0),
+    paper_bgcolor = "#FFFFFF", plot_bgcolor = "#FFFFFF", font = list(family = fnt),
+    showlegend = FALSE, hovermode = "closest", dragmode = "zoom")
+  p <- plotly::config(p, displaylogo = FALSE,
+    modeBarButtonsToRemove = list("toImage", "sendDataToCloud", "select2d", "lasso2d",
+                                  "hoverClosestCartesian", "hoverCompareCartesian", "toggleSpikelines"))
+  plotly::event_register(p, "plotly_click")
+}
+
+# Browser-side helpers (defined once): PNG export of an interactive plot via
+# Plotly.toImage (bundled plotly.js; no server-side export / extra package) from
+# a copy of the figure with the selection ring removed, at 2x the on-screen size;
+# and paging a results table to a row selected from the plot.
+.MUMMICHOG_PLOT_JS <- paste(
+  "if (!window.mummichogPlotPngData) {",
+  " window.mummichogPlotPngData = function(id, baseColor, baseWidth) {",
+  "  var gd = document.getElementById(id);",
+  "  if (!gd || !gd._fullLayout || !window.Plotly) return Promise.reject(new Error('plot not ready'));",
+  "  var data = JSON.parse(JSON.stringify(gd.data)), layout = JSON.parse(JSON.stringify(gd.layout));",
+  "  if (data.length && data[0].marker) data[0].marker.line = {color: baseColor, width: baseWidth};",
+  "  return Plotly.toImage({data: data, layout: layout}, {format: 'png', scale: 2,",
+  "    width: gd._fullLayout.width, height: gd._fullLayout.height});",
+  " };",
+  " window.mummichogPlotPng = function(id, filename, baseColor, baseWidth) {",
+  "  window.mummichogPlotPngData(id, baseColor, baseWidth).then(function(url) {",
+  "   var a = document.createElement('a'); a.href = url; a.download = filename;",
+  "   document.body.appendChild(a); a.click(); a.remove(); });",
+  "  return false;",
+  " };",
+  "}",
+  "if (!window.mummichogShowRow) {",
+  " // Page results table m.id to the row of pathway m.pathway (column m.col), on",
+  " // the table's OWN client-side DataTables instance (never re-rendered).",
+  " // The pathway NAME is the identifier; m.row (0-based data index) is only a",
+  " // hint, checked against the name. Current sort and page length are kept; the",
+  " // search is cleared only when it hides the row (global box first, then column",
+  " // searches). The WEBPAGE never moves: no scrolling to the row, and the scroll",
+  " // position is restored should a redraw (e.g. a shorter last page) shift it.",
+  " // Returns a description of what was done (tests / debugging).",
+  " window.mummichogShowRow = function(m) {",
+  "  var sx = window.pageXOffset, sy = window.pageYOffset;",
+  "  var keep = function(s) {",
+  "   if (window.pageXOffset !== sx || window.pageYOffset !== sy) window.scrollTo(sx, sy);",
+  "   return s; };",
+  "  var el = $('#' + m.id + ' table.dataTable');",
+  "  if (!el.length || !$.fn.dataTable.isDataTable(el[0])) return 'no-table';",
+  "  var t = el.DataTable();",
+  "  var txt = function(v) { return $('<div>').html(v == null ? '' : String(v)).text(); };",
+  "  var name = function(i) { var d = t.row(i).data(); return d ? txt(d[m.col]) : null; };",
+  "  var idx = -1;",
+  "  if (m.row >= 0 && m.row < t.rows().count() && name(m.row) === m.pathway) idx = m.row;",
+  "  if (idx < 0) t.rows().every(function(i) { if (idx < 0 && txt(this.data()[m.col]) === m.pathway) idx = i; });",
+  "  if (idx < 0) return 'not-found';",
+  "  var shown = function() { return t.rows({search: 'applied'}).indexes().toArray().indexOf(idx) >= 0; };",
+  "  var cleared = [];",
+  "  if (!shown() && t.search() !== '') { t.search('').draw(false); cleared.push('global'); }",
+  "  if (!shown()) {",
+  "   var any = false; t.columns().every(function() { if (this.search() !== '') { this.search(''); any = true; } });",
+  "   if (any) { t.draw(false); cleared.push('columns'); }",
+  "  }",
+  "  if (!shown()) return keep('hidden');",
+  "  var pos = t.rows({order: 'current', search: 'applied'}).indexes().toArray().indexOf(idx);",
+  "  var len = t.page.len(), pg = len > 0 ? Math.floor(pos / len) : 0;",
+  "  if (pg !== t.page()) t.page(pg).draw('page');",
+  "  return keep('page ' + (pg + 1) + (cleared.length ? '; cleared ' + cleared.join('+') : ''));",
+  " };",
+  "}",
+  "if (window.Shiny && !window.mummichogShowRowHandler) {",
+  " window.mummichogShowRowHandler = true;",
+  " // the table may still be initialising right after its tab was shown: retry briefly",
+  " Shiny.addCustomMessageHandler('mummichog-show-row', function(m) {",
+  "  var n = 0; (function go() {",
+  "   if (window.mummichogShowRow(m) === 'no-table' && ++n < 30) setTimeout(go, 100); })();",
+  " });",
+  "}", sep = "\n")
+
+#' Mummichog panel markup (called from ui.R, Metabolomics only, right after
+#' Enrichment). Same outer frame / heading style as enrichment_panel_ui().
+#' @noRd
+mummichog_panel_ui <- function(id_prefix) {
+  id <- function(s) paste0(id_prefix, "_", s)
+  bslib::nav_panel(
+    "Mummichog",
+    shiny::div(
+      style = "padding:14px 16px; max-width:1100px;",
+      shiny::h4("Mummichog", class = "plot-title full"),
+      shiny::uiOutput(id("availability_ui")),
+      shiny::uiOutput(id("contrast_ui")),
+      shiny::uiOutput(id("content_ui"))
+    )
+  )
+}
+
+#' Wire the Mummichog tab. Reads `env$mummichog` once (payloads are static).
+#' As in Enrichment, NO contrast is preselected: the selector is shown and the
+#' results appear only after the user picks a contrast. Inner tabs: Summary | ORA | GSEA
+#' (only those with content). The content navset is rebuilt when the contrast
+#' changes, so it returns to its first tab (Summary) -- the same rule Enrichment
+#' applies when its resolved unit changes. Returns read-only accessors (tests).
+#'
+#' Pathway Details: clicking a row of Summary / ORA / GSEA opens that pathway's
+#' ORA evidence below the table. Each table keeps its OWN selected pathway; a
+#' contrast change clears all three. The Explorer hand-off reuses
+#' wire_explorer_handoff() and is enabled only when the nav knobs are supplied
+#' (tabs_id ... multi_controller, as for the metabolomics Keyword Search), so
+#' this must be called AFTER the Metabolite / Multi-Metabolite Explorers.
+#' @noRd
+wire_mummichog <- function(session, input, output, env, id_prefix,
+                           tabs_id = NULL, single_tab_label = NULL,
+                           single_selectize_id = NULL, multi_tab_label = NULL,
+                           multi_controller = NULL,
+                           feature_label = "metabolite",
+                           feature_label_plural = "metabolites") {
+  id <- function(s) paste0(id_prefix, "_", s)
+  parts_all <- mummichog_contrast_parts(env)
+  contrasts <- names(parts_all)
+  if (is.null(contrasts)) contrasts <- character(0)
+  # Selected contrast: genuinely NULL until the user clicks one (the selector row
+  # only sends a value on click; nothing writes it server-side). NULL / "" / an
+  # unknown value never select anything. ignoreNULL (default) skips the initial
+  # NULL; ignoreInit is off so the FIRST real click is always honoured.
+  sel <- shiny::reactiveVal(NULL)
+
+  shiny::observeEvent(input[[id("contrast")]], {
+    v <- as.character(input[[id("contrast")]])
+    if (length(v) == 1L && !is.na(v) && nzchar(v) && v %in% contrasts &&
+        !identical(v, sel())) sel(v)
+  })
+
+  parts_r <- shiny::reactive({
+    cn <- sel(); if (is.null(cn)) NULL else parts_all[[cn]]
+  })
+  # Interactive-plot specs, rebuilt from the result tables (contrast-level; NULL
+  # when the table cannot support the plot -> an availability message instead).
+  plot_spec_r <- list(
+    ora  = shiny::reactive({ p <- parts_r(); if (is.null(p)) NULL else
+      mummichog_plot_spec("ora", p$ora_table, p$p_cutoff, p$title, p$subtitle) }),
+    gsea = shiny::reactive({ p <- parts_r(); if (is.null(p)) NULL else
+      mummichog_plot_spec("gsea", p$gsea_table, p$p_cutoff, p$title, p$subtitle) }))
+
+  output[[id("availability_ui")]] <- shiny::renderUI({
+    if (length(contrasts)) return(NULL)
+    shiny::div("Mummichog results are not available for this dataset.",
+               style = "color:#888; padding:8px 0;")
+  })
+
+  output[[id("contrast_ui")]] <- shiny::renderUI({
+    if (!length(contrasts)) return(NULL)
+    opts <- data.frame(value = contrasts, label = mummichog_contrast_label(contrasts),
+                       status = "ok", stringsAsFactors = FALSE)
+    .enrich_nav_row("Contrast", id("contrast"), opts, selected = sel(), nav_class = "nav-tabs")
+  })
+
+  # ---- per-table significance highlight controls ----
+  # Each table (summary / ora / gsea) has its own measure + cutoff inputs below
+  # it: <prefix>_<kind>_sig_mode / <prefix>_<kind>_sig_cutoff.
+  sig_ids <- function(kind) list(mode = id(paste0(kind, "_sig_mode")),
+                                 cutoff = id(paste0(kind, "_sig_cutoff")),
+                                 dt = id(paste0(kind, "_dt")))
+  # On a change of a table's OWN measure / cutoff, redraw only that table in place
+  # (draw(false) keeps page, search and sort); its row callback re-tints. Listens
+  # to `change` only -- the same moment Shiny's numericInput (data-update-on=
+  # "change") sends the cutoff -- so the tint and the legend always agree.
+  redraw_js <- function(kind) {
+    s <- sig_ids(kind)
+    sprintf(paste0(
+      "$(document).off('.%1$s').on('change.%1$s', '#%2$s, #%3$s', function() {",
+      " $('#%4$s').find('table').each(function() {",
+      "  if ($.fn.dataTable.isDataTable(this)) $(this).DataTable().draw(false); });",
+      "});"),
+      s$dt, s$mode, s$cutoff, s$dt)
+  }
+  ctl_value <- function(input_id, fallback)
+    shiny::isolate(if (is.null(input[[input_id]])) fallback else input[[input_id]])
+
+  # Below each table, the Explorer DE Statistics layout:
+  #   table
+  #   row: legend (left, 14px / 1.6) | measure + cutoff (right)
+  #   [Summary only] explanation of the ORA-or-GSEA rule
+  #   Download table (right-aligned, as the Explorer / Annotation download rows)
+  # The controls are seeded from their current values, so rebuilding the content
+  # on a contrast change keeps each table's chosen measure / cutoff (defaults on
+  # first open: adj. p-value, 0.05).
+  table_block <- function(kind, dl_kind) {
+    s <- sig_ids(kind)
+    shiny::tagList(
+      shiny::div(class = "mummichog-results", DT::DTOutput(s$dt)),
+      shiny::div(
+        style = paste("display:flex; justify-content:space-between;",
+                      "align-items:flex-start; margin-top:10px; gap:16px;"),
+        shiny::div(style = "font-size:14px; line-height:1.6;",
+                   shiny::uiOutput(id(paste0(kind, "_legend_ui")))),
+        shiny::div(style = "display:flex; gap:10px; align-items:flex-end; flex:0 0 auto;",
+                   build_mummichog_sig_ui(s$mode, s$cutoff, kind = kind,
+                                          cutoff0 = ctl_value(s$cutoff, MUMMICHOG_SIG_DEFAULT),
+                                          mode0   = ctl_value(s$mode, "padj")))),
+      if (identical(kind, "summary")) shiny::uiOutput(id("summary_note_ui")),
+      dl_row(dl_kind, "Download table"),
+      shiny::tags$script(shiny::HTML(redraw_js(kind))),
+      # Pathway Details of the row clicked in THIS table (empty until a click).
+      shiny::uiOutput(id(paste0(kind, "_details_ui"))))
+  }
+  dl_row <- function(kind, label) shiny::div(
+    style = "display:flex; justify-content:flex-end; margin-top:8px;",
+    shiny::downloadButton(paste0("download_", id_prefix, "_", kind), label))
+  # Interactive Plotly plot + its PNG button (browser-side Plotly.toImage).
+  interactive_block <- function(kind, cn, note = NULL) {
+    pid <- id(paste0(kind, "_plotly")); st <- .MUMMICHOG_PLOT_STYLE[[kind]]
+    shiny::tagList(
+      note,
+      shiny::div(style = "overflow-x:auto; width:100%;", .enrich_spin(plotly::plotlyOutput(
+        pid, width = "100%", height = paste0(.MUMMICHOG_PLOT_HEIGHT, "px")))),
+      shiny::div(style = "display:flex; justify-content:flex-end; margin-top:8px;",
+        shiny::tags$a(id = id(paste0(kind, "_plotly_png")), class = "btn btn-default",
+          href = "#", role = "button",
+          onclick = sprintf("return mummichogPlotPng('%s', '%s', '%s', %s);", pid,
+                            mummichog_dl_filename(cn, paste0(kind, "_interactive"), "png"),
+                            .mummichog_col(st$colour), format(.mummichog_stroke_px(st$stroke), digits = 6)),
+          shiny::icon("download"), "Download PNG")))
+  }
+  # The plot of an ORA / GSEA tab, rebuilt from that tab's result table only
+  # (stored plot objects are never used). <kind>_plot_area_ui is rendered lazily,
+  # when the tab is shown: the interactive plot + PNG button, or -- when the table
+  # cannot support the plot -- a short availability message (no widget, no button).
+  plot_area <- function(kind) .enrich_spin(shiny::uiOutput(id(paste0(kind, "_plot_area_ui"))))
+  plot_unavailable <- function(K) shiny::div(
+    class = "text-muted", style = "font-size:13px; padding:6px 0 10px;",
+    sprintf(paste("The %s plot is not available for this contrast: the results table",
+                  "does not contain the information needed to draw it."), K))
+  gsea_note <- function(p) {
+    n_na <- mummichog_gsea_n_undefined_nes(p$gsea_table)
+    if (n_na < 1L) return(NULL)
+    shiny::div(class = "text-muted", style = "font-size:12.5px; margin:2px 0 6px;",
+      if (n_na == 1L)
+        "1 pathway with an undefined NES is not shown in the plot but remains listed in the results table."
+      else sprintf(paste("%d pathways with an undefined NES are not shown in the plot",
+                         "but remain listed in the results table."), n_na))
+  }
+
+  output[[id("content_ui")]] <- shiny::renderUI({
+    cn <- sel(); p <- parts_r(); if (is.null(p)) return(NULL)
+    tabs <- list()
+    if (!is.null(p$summary_table))
+      tabs <- c(tabs, list(bslib::nav_panel("Summary",
+        shiny::div(style = "margin-top:10px;", table_block("summary", "summary")))))
+    if (!is.null(p$ora_table))
+      tabs <- c(tabs, list(bslib::nav_panel("ORA", shiny::div(style = "margin-top:10px;",
+        plot_area("ora"), .enrich_section_h("ORA results table"),
+        table_block("ora", "ora_table")))))
+    if (!is.null(p$gsea_table))
+      tabs <- c(tabs, list(bslib::nav_panel("GSEA", shiny::div(style = "margin-top:10px;",
+        plot_area("gsea"), .enrich_section_h("GSEA results table"),
+        table_block("gsea", "gsea_table")))))
+    if (!length(tabs)) return(NULL)
+    shiny::div(
+      style = "margin-top:14px; padding-top:12px; border-top:1px solid #e5e5e5;",
+      shiny::tags$style(shiny::HTML(.MUMMICHOG_RESULTS_CSS)),
+      shiny::tags$script(shiny::HTML(.MUMMICHOG_PLOT_JS)),
+      .enrich_title(sprintf("Mummichog for %s", mummichog_contrast_label(cn))),
+      do.call(bslib::navset_tab, c(list(id = id("view")), tabs)))
+  })
+
+  # ---- tables (original data; highlighting only tints rows) ----
+  # The tables depend on the contrast only -- NOT on their measure / cutoff -- so
+  # a threshold change never re-renders them (state is kept; see redraw_js).
+  table_fields <- c(summary = "summary_table", ora = "ora_table", gsea = "gsea_table")
+  pvals_r <- function(kind) shiny::reactive({
+    p <- parts_r(); df <- if (is.null(p)) NULL else p[[table_fields[[kind]]]]
+    if (is.null(df)) NULL else mummichog_sig_pvalues(kind, df, p$ora_table)
+  })
+  pv_r <- lapply(names(table_fields), pvals_r); names(pv_r) <- names(table_fields)
+
+  for (kind in names(table_fields)) local({
+    k <- kind; s <- sig_ids(k)
+    output[[s$dt]] <- DT::renderDT({
+      p <- parts_r(); df <- if (is.null(p)) NULL else p[[table_fields[[k]]]]
+      shiny::req(df)
+      # Rows are clickable only when this contrast carries evidence objects and
+      # the table has the Pathway name to match on; otherwise exactly as before.
+      selectable <- !identical(mummichog_evidence_status(p), "absent") &&
+        "Pathway" %in% names(df)
+      render_mummichog_dt(df, pv_r[[k]](), id_mode = s$mode, id_cutoff = s$cutoff,
+                          selection = if (selectable) "single" else "none")
+    # Client-side (the tables hold < ~100 pathways): the browser's DataTables
+    # instance knows every row, so a plot click can find the pathway's page
+    # under the user's current sort / page length / search.
+    }, server = FALSE)
+    output[[id(paste0(k, "_legend_ui"))]] <- shiny::renderUI({
+      shiny::req(pv_r[[k]]())
+      mummichog_sig_legend()
+    })
+  })
+  output[[id("summary_note_ui")]] <- shiny::renderUI(
+    mummichog_summary_note(input[[sig_ids("summary")$mode]]))
+
+  # ---- plot area: the interactive plot, or an availability message ----
+  for (kind in c("ora", "gsea")) local({
+    k <- kind
+    output[[id(paste0(k, "_plot_area_ui"))]] <- shiny::renderUI({
+      p <- parts_r(); shiny::req(p)
+      if (is.null(plot_spec_r[[k]]())) return(plot_unavailable(toupper(k)))
+      interactive_block(k, sel(), if (identical(k, "gsea")) gsea_note(p))
+    })
+  })
+
+  # ---- downloads: current contrast; complete original tables ----
+  .xlsx_handler <- function(kind, field) shiny::downloadHandler(
+    filename = function() mummichog_dl_filename(sel(), kind, "xlsx"),
+    content  = function(file) {
+      p <- parts_r(); df <- if (is.null(p)) NULL else p[[field]]
+      writexl::write_xlsx(if (is.null(df)) data.frame() else df, path = file)
+    })
+  output[[paste0("download_", id_prefix, "_summary")]]    <- .xlsx_handler("summary", "summary_table")
+  output[[paste0("download_", id_prefix, "_ora_table")]]  <- .xlsx_handler("ora_table", "ora_table")
+  output[[paste0("download_", id_prefix, "_gsea_table")]] <- .xlsx_handler("gsea_table", "gsea_table")
+
+  # ---- Pathway Details (row click -> ORA evidence below that table) ----
+  # One selected pathway NAME per table, stored apart from the tables (as
+  # Enrichment's sel_id), so a click never re-renders a results table and its
+  # search / sort / page / tint are kept.
+  sel_pw <- list(summary = shiny::reactiveVal(NULL), ora = shiny::reactiveVal(NULL),
+                 gsea = shiny::reactiveVal(NULL))
+  # A contrast change clears every selection: evidence of one contrast is never
+  # shown under another (EC IDs are numbered per contrast).
+  shiny::observeEvent(sel(), for (k in names(sel_pw)) sel_pw[[k]](NULL), ignoreInit = TRUE)
+
+  handoff_on <- !is.null(multi_controller) && !is.null(tabs_id) && nzchar(tabs_id) &&
+    !is.null(single_selectize_id) && nzchar(single_selectize_id) &&
+    !is.null(single_tab_label) && !is.null(multi_tab_label)
+  # Openable IDs: the same expr_raw (-> expr_norm) rownames the Metabolite
+  # Explorer offers (prepare_id_choices_from_matrix), as in Enrichment / KWS.
+  id_universe <- shiny::reactive({
+    for (nm in c("expr_raw", "expr_norm")) if (exists(nm, envir = env, inherits = FALSE))
+      return(prepare_id_choices_from_matrix(get(nm, envir = env, inherits = FALSE)))
+    NULL
+  })
+
+  ev_r <- list()
+  for (kind in names(table_fields)) local({
+    k <- kind
+    ev_ids <- list(dt = id(paste0(k, "_evidence_dt")),
+                   action = id(paste0(k, "_explorer_action")),
+                   download = paste0("download_", id_prefix, "_", k, "_evidence"))
+    # DT row index -> pathway NAME of the CURRENT table (bounds-checked; a click
+    # that deselects, or a table without evidence, clears the selection).
+    shiny::observeEvent(input[[id(paste0(k, "_dt_rows_selected"))]], {
+      r <- input[[id(paste0(k, "_dt_rows_selected"))]]
+      p <- parts_r(); df <- if (is.null(p)) NULL else p[[table_fields[[k]]]]
+      ok <- !is.null(df) && "Pathway" %in% names(df) &&
+        !identical(mummichog_evidence_status(p), "absent") &&
+        length(r) == 1L && !is.na(r) && r >= 1L && r <= nrow(df) && !is.na(df$Pathway[r])
+      sel_pw[[k]](if (ok) as.character(df$Pathway[r]) else NULL)
+    }, ignoreNULL = FALSE, ignoreInit = TRUE)
+
+    ev <- shiny::reactive({
+      pw <- sel_pw[[k]](); if (is.null(pw)) return(NULL)
+      mummichog_pathway_evidence(parts_r(), pw, sel())
+    })
+    ev_r[[k]] <<- ev
+
+    output[[id(paste0(k, "_details_ui"))]] <- shiny::renderUI({
+      e <- ev(); if (is.null(e)) return(NULL)
+      mummichog_details_ui(k, e, ev_ids, handoff = handoff_on)
+    })
+    # Keep this (light) output updating while its tab is hidden: after a contrast
+    # switch the rebuilt navset opens on its first tab, and a suspended output in
+    # a hidden tab would otherwise briefly re-show the previous contrast's
+    # details (Shiny re-applies the last value to the rebuilt element).
+    shiny::outputOptions(output, id(paste0(k, "_details_ui")), suspendWhenHidden = FALSE)
+    output[[ev_ids$dt]] <- DT::renderDT({
+      e <- ev(); shiny::req(e, identical(e$status, "ok"))
+      render_mummichog_evidence_dt(e$display)
+    }, server = FALSE)
+
+    # Evidence-row selection of THIS tab, reset whenever the evidence changes
+    # (another pathway, a deselect, a contrast switch): the previous table's
+    # last `rows_selected` value lingers in the input until the new table
+    # reports, and must never be applied to the new pathway's rows.
+    rows_sel <- shiny::reactiveVal(NULL)
+    shiny::observeEvent(input[[paste0(ev_ids$dt, "_rows_selected")]],
+                        rows_sel(input[[paste0(ev_ids$dt, "_rows_selected")]]),
+                        ignoreNULL = FALSE)
+    shiny::observeEvent(ev(), rows_sel(NULL), ignoreNULL = FALSE, ignoreInit = TRUE)
+    selected_features <- shiny::reactive({
+      e <- ev(); if (is.null(e) || !identical(e$status, "ok")) return(character(0))
+      mummichog_selected_features(e$display, rows_sel())
+    })
+    wire_explorer_handoff(
+      session, input, output,
+      action_id      = ev_ids$action,
+      open_single_id = id(paste0(k, "_open_single_btn")),
+      open_multi_id  = id(paste0(k, "_open_multi_btn")),
+      selected_ids   = selected_features,
+      id_universe    = id_universe,
+      has_table      = function() { e <- ev(); !is.null(e) && identical(e$status, "ok") },
+      transfer_ok    = function() length(id_universe()) > 0L,
+      enabled        = handoff_on, tabs_id = tabs_id,
+      single_tab_label = single_tab_label, single_selectize_id = single_selectize_id,
+      multi_tab_label  = multi_tab_label,  multi_controller    = multi_controller,
+      feature_label = feature_label, feature_label_plural = feature_label_plural)
+
+    # Complete evidence of the pathway (never the DT view): sheet "Evidence" =
+    # every feature-EC relationship with all columns; "Pathway summary" = the
+    # pathway-level row with contrast / name / ID.
+    output[[ev_ids$download]] <- shiny::downloadHandler(
+      filename = function() {
+        e <- ev()
+        mummichog_evidence_filename(sel(), if (is.null(e)) NA else e$pathway_id,
+                                    if (is.null(e)) NULL else e$pathway)
+      },
+      content = function(file) {
+        e <- ev(); shiny::req(e, identical(e$status, "ok"))
+        writexl::write_xlsx(list(Evidence = e$data, `Pathway summary` = e$sheet), path = file)
+      })
+  })
+
+  # ---- interactive plots: render, click -> selection, selection -> outline ----
+  # ONE authoritative selection per tab (sel_pw[[k]], shared with the table):
+  #   plot click  -> sel_pw toggled + the table row selected via a DT proxy (the
+  #                  echoed rows_selected maps to the same pathway: no loop) and
+  #                  the table brought to that row's page (clearing a search
+  #                  that hides it); the webpage itself is never scrolled;
+  #   table click -> sel_pw (existing observer) -> outline restyled in place.
+  # The plot itself depends on the contrast only, so selection never redraws it
+  # (zoom / pan are kept).
+  plot_drawn <- new.env(parent = emptyenv())   # contrast each plot was last drawn for
+  for (kind in c("ora", "gsea")) local({
+    k <- kind; pid <- id(paste0(k, "_plotly")); dt_id <- id(paste0(k, "_dt"))
+    output[[pid]] <- plotly::renderPlotly({
+      spec <- plot_spec_r[[k]](); shiny::req(spec)
+      cn <- sel(); assign(k, cn, envir = plot_drawn)
+      mummichog_plotly(spec, source = pid, contrast = cn,
+                       selected = shiny::isolate(sel_pw[[k]]()))
+    })
+    # Plotly sends plotly_click-<source> with priority "event" (every click,
+    # including a repeat on the same point, fires; a double-click sends NULL,
+    # ignored). Read directly -- the same input plotly::event_data() reads --
+    # so no "event not registered" warning is raised before the plot exists.
+    shiny::observeEvent(input[[paste0("plotly_click-", pid)]], {
+      ev <- tryCatch(jsonlite::parse_json(input[[paste0("plotly_click-", pid)]], simplifyVector = TRUE),
+                     error = function(e) NULL)
+      key <- if (is.null(ev)) NA_character_ else as.character(unlist(ev$customdata))[1]
+      if (length(key) != 1L || is.na(key)) return()
+      kp <- strsplit(key, "\t", fixed = TRUE)[[1]]
+      cn <- sel()
+      if (length(kp) < 2L || is.null(cn) || !identical(kp[1], cn)) return()   # stale contrast
+      pw <- paste(kp[-1], collapse = "\t")
+      spec <- plot_spec_r[[k]](); p <- parts_r(); df <- if (is.null(p)) NULL else p[[table_fields[[k]]]]
+      if (is.null(spec) || is.null(df) || !(pw %in% spec$data$pathway)) return()
+      # same rule as a table click: no evidence objects (older payload) -> no
+      # Pathway Details, so a plot click selects nothing either
+      if (identical(mummichog_evidence_status(p), "absent")) return()
+      new <- if (identical(sel_pw[[k]](), pw)) NULL else pw              # repeat click = toggle off
+      sel_pw[[k]](new)
+      row <- if (is.null(new)) NULL else match(new, as.character(df$Pathway))
+      if (!is.null(row) && is.na(row)) row <- NULL
+      # Select (or, on a toggle-off, clear) the row; DT echoes rows_selected,
+      # which maps back to the same pathway (no change, no loop). Only a NEW
+      # selection navigates: the row is located by pathway name in the browser
+      # (see mummichogShowRow) -- a deselect never moves the table.
+      # Both go out after the flush (as DT's proxy calls do), selection first.
+      DT::selectRows(DT::dataTableProxy(dt_id, session), row)
+      if (!is.null(row)) {
+        msg <- list(id = dt_id, pathway = new, row = row - 1L,
+                    col = match("Pathway", names(df)) - 1L)   # 0-based (rownames = FALSE)
+        session$onFlushed(function() session$sendCustomMessage("mummichog-show-row", msg),
+                          once = TRUE)
+      }
+    })
+    # Selection (from the plot or the table) -> outline only, restyled in place.
+    # Skipped when the plot on screen belongs to another contrast (it is
+    # redrawn for the new contrast with the then-current selection).
+    shiny::observeEvent(sel_pw[[k]](), {
+      spec <- plot_spec_r[[k]]()
+      if (is.null(spec) || !identical(get0(k, envir = plot_drawn, inherits = FALSE), sel())) return()
+      ol <- mummichog_plot_outline(spec, sel_pw[[k]]())
+      plotly::plotlyProxyInvoke(plotly::plotlyProxy(pid, session), "restyle",
+        list(marker.line.color = list(ol$color), marker.line.width = list(ol$width)), list(0L))
+    }, ignoreNULL = FALSE, ignoreInit = TRUE)
+  })
+
+  list(contrasts = function() contrasts, selected = function() sel(),
+       parts = function() parts_r(),
+       plot_spec = function(kind) plot_spec_r[[kind]](),
+       pathway  = function(kind) sel_pw[[kind]](),
+       evidence = function(kind) ev_r[[kind]]())
+}
