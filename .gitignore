@@ -1,5 +1,5 @@
 # =============================================================================
-# multiomics-shinyapp — keep researcher data out of Git
+# Multiomics-Explorer — keep researcher data out of Git
 # =============================================================================
 # This repository is shared. Only the application code, generic images and the
 # *.example.* templates in data/ may be tracked. Everything a researcher adds

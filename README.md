@@ -1,4 +1,4 @@
-# multiomics-shinyapp
+# Multiomics Explorer
 
 A reusable R Shiny application for presenting a researcher's multi-omics analysis
 results: RNA-seq, Proteomics and Metabolomics, plus MultiOmics and Lipidomics modules.
@@ -20,7 +20,7 @@ team's Shiny Server is described in a separate guide.
 ## Repository structure
 
 ```text
-multiomics-shinyapp/
+Multiomics-Explorer/
 ├── global.R              # packages, settings and data loading (shared by ui.R and server.R)
 ├── ui.R                  # user interface
 ├── server.R              # server logic (also contains the access check used on the server)
@@ -115,7 +115,7 @@ BiocManager::install(setdiff(c("DESeq2", "limma"), rownames(installed.packages()
 ## Quick start
 
 ```bash
-git clone https://github.com/multiomics-center-Israel/multiomics-shinyapp.git
+git clone https://github.com/multiomics-center-Israel/Multiomics-Explorer.git
 ```
 
 1. **Create the local files from the examples.** The commands never overwrite an
@@ -159,7 +159,7 @@ git clone https://github.com/multiomics-center-Israel/multiomics-shinyapp.git
 6. Run the app from R / RStudio:
 
    ```r
-   shiny::runApp("path/to/multiomics-shinyapp")
+   shiny::runApp("path/to/Multiomics-Explorer")
    ```
 
    The R console should print:
