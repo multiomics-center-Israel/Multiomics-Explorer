@@ -427,3 +427,7 @@ Replace these rows with the researcher's files in your local copy.
 | Data & Files entry shows "Missing file" | `file_path` does not point to an existing file under `data/Data_and_Files/`. Check folders, spelling, capitalisation and forward slashes |
 | Data & Files entry shows no date, and the R console shows "invalid updated_at" | The date is not exactly `DD/MM/YYYY` or does not exist (the warning names the row). The file itself stays available |
 | Changes in `data/` are not visible | Restart the app (`home_info.txt`, payloads, matching table) or reload the browser page (experiment design, Data & Files manifest) |
+
+## Contact
+
+For further information, please contact [haimlich@bgu.ac.il](mailto:haimlich@bgu.ac.il).

@@ -1290,9 +1290,10 @@ label[for$='_fc_cutoff'] {
         ## ---- Subtab: Enrichment (generic ORA/GSEA — same code as RNA) ----
         ## Wired to the omics-agnostic enrichment UI (functions_shiny.R:
         ## enrichment_panel_ui / wire_enrichment; server side in server.R).
-        ## Proteomics currently has no enrichment payload, so this shows only the
-        ## friendly unavailable message until proteomics_env$enrichment (the §14
-        ## contract) is added upstream — no UI/server rewrite needed then.
+        ## Availability depends on the payload: without a valid enrichment
+        ## component in proteomics_env this shows only the friendly unavailable
+        ## message; when the component is present, the same UI/server code
+        ## activates — no UI/server rewrite needed.
         enrichment_panel_ui("prot_enrich"),
         
         ## ---- Subtab: Keyword Search ----
@@ -1960,9 +1961,10 @@ label[for$='_fc_cutoff'] {
         ## ---- Subtab: Enrichment (generic ORA/GSEA — same code as RNA) ----
         ## Wired to the omics-agnostic enrichment UI (functions_shiny.R:
         ## enrichment_panel_ui / wire_enrichment; server side in server.R).
-        ## Metabolomics currently has no enrichment payload, so this shows only
-        ## the friendly unavailable message until metabolomics_env$enrichment
-        ## (the §14 contract) is added upstream — no UI/server rewrite needed then.
+        ## Availability depends on the payload: without a valid enrichment
+        ## component in metabolomics_env this shows only the friendly unavailable
+        ## message; when the component is present, the same UI/server code
+        ## activates — no UI/server rewrite needed.
         enrichment_panel_ui("metab_enrich"),
 
         ## ---- Subtab: Mummichog (metabolomics only) ----

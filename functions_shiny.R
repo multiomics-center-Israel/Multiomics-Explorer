@@ -2068,8 +2068,7 @@ wire_clustering <- function(session, input, output, env, data_dir,
     # A sample with no value for a plotted factor carries no profile
     # information, so drop it rather than let NA become a phantom X position or
     # a phantom series. droplevels() then removes any level left with no
-    # samples; both are no-ops when the metadata is complete, which is the case
-    # for every current payload.
+    # samples; both are no-ops when the metadata is complete.
     keep <- !is.na(df$X)
     if (two_factor) keep <- keep & !is.na(df$Series)
     df <- droplevels(df[keep, , drop = FALSE])
@@ -4857,8 +4856,8 @@ build_keyword_highlight_df <- function(df, keyword, id_cols = character(0)) {
 #     correct construction. fixed = TRUE is also what makes "[M+H]+1",
 #     "C18 H35 N O5", "3-[(3-Hydroxyundecanoyl)oxy]" and KEGG/GO IDs match
 #     literally instead of being parsed as regular expressions.
-#   * useBytes stays at its default FALSE so UTF-8 works (beta-Estradiol, F1alpha,
-#     (3beta,24R,24'R)-... are real values in the metabolomics payload).
+#   * useBytes stays at its default FALSE so UTF-8 annotation values (e.g.
+#     beta-Estradiol, F1alpha, (3beta,24R,24'R)-...) are matched correctly.
 
 # Coerce one feature_annot column to a plain character vector of length n.
 # Handles factors (labels, not integer codes), numerics, logicals and list
@@ -4886,9 +4885,9 @@ build_keyword_highlight_df <- function(df, keyword, id_cols = character(0)) {
 #
 # Blank-ish values (NA, "", "NA"/"N/A"/"null", separator-only strings such as
 # "|" or "-") are masked to "" via .is_blank_annot_value() BEFORE indexing.
-# Without this, searching "-" or "na" would match thousands of rows — the
-# active proteomics payload has two columns that are literally " | " for all
-# 4103 features. A column left entirely blank contributes nothing and is not
+# Without this, searching "-" or "na" could match every row of a column that
+# holds only placeholder values (e.g. a column that is literally " | " for all
+# features). A column left entirely blank contributes nothing and is not
 # counted in n_searchable_cols.
 build_feature_annot_search_index <- function(fa) {
   ids <- if (is.null(fa)) NULL else rownames(fa)
@@ -4951,7 +4950,7 @@ search_feature_annot_index <- function(index, keyword) {
 #   "no_env"               -> no usable omics environment
 #   "no_annot"             -> feature_annot missing / NULL / not a df / zero rows
 #   "no_columns"           -> valid table carrying IDs but zero annotation columns
-#                             (the active RNAseq payload: 4928 x 0)
+#                             (e.g. a payload that ships feature IDs only)
 #   "no_searchable_values" -> columns exist but every value is blank/invalid
 #   "no_id_universe"       -> no expr_raw/expr_norm rownames to open features with
 #   "unlinked"             -> annotation rows share no IDs with the expression data

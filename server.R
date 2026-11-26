@@ -393,10 +393,10 @@ app_server <- function(input, output, session) {
 
   ## ---- Proteomics & Metabolomics Enrichment (SAME generic code) ----
   # Identical omics-agnostic wiring, only env/id_prefix/tabs_id differ — no
-  # per-omics enrichment implementation, no ORA/GSEA duplication. These envs
-  # currently carry NO `enrichment` payload, so the generic panel shows only the
-  # friendly "not available" message (enrichment_data_available_env() -> FALSE).
-  # When the same §14 payload is added to their RDS upstream, this exact code
+  # per-omics enrichment implementation, no ORA/GSEA duplication. Availability is
+  # decided per environment by enrichment_data_available_env(): without a valid
+  # `enrichment` payload component the generic panel shows only the friendly
+  # "not available" message; when the component is present, this exact code
   # activates the full ORA/GSEA interface with no further change. The Explorer /
   # clustering hand-off knobs (mge_controller, single_selectize_id) are omics-
   # specific and deferred to 4F — omitted here (the view works unavailable and,
@@ -426,12 +426,12 @@ app_server <- function(input, output, session) {
   # Registered after wire_gene_explorer + wire_multi_gene_explorer above so the
   # post-nav selectize write lands after the Explorer's own choices resync.
   #
-  # NOTE: the current RNAseq payload ships feature_annot with 4928 rows and ZERO
-  # annotation columns, so this panel renders its unavailable-state banner
-  # ("...contains no annotation columns, so there is nothing to search"). That is
-  # expected: per the agreed design, Keyword Search never falls back to
-  # searching technical feature IDs. It becomes functional as soon as a payload
-  # carries real annotation columns -- no code change required.
+  # NOTE: when feature_annot is missing or has no annotation columns (feature IDs
+  # only), this panel renders its unavailable-state banner (see
+  # keyword_search_status()). That is expected: per the agreed design, Keyword
+  # Search never falls back to searching technical feature IDs. It becomes
+  # functional as soon as a payload carries annotation columns -- no code change
+  # required.
   wire_keyword_search(
     session              = session,
     input                = input,

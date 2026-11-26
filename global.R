@@ -251,7 +251,7 @@ if (file.exists(rds_path_metabolomics)) {
   # (de_expr_norm), and Boxplot/Density (expr_long).
   #
   # NOTE: sample_meta is intentionally NOT filtered — PCA uses pca_object$x
-  # (precomputed on all 22 samples) joined with sample_meta, so filtering
+  # (precomputed upstream on every sample, QC samples included) joined with sample_meta, so filtering
   # sample_meta would cause a row-count mismatch. The Expression Profile code
   # (get_explorer_df_from_mat) internally subsets sample_meta to the columns
   # present in the expression matrix, so keeping QC rows in sample_meta is
