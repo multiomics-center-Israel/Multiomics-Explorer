@@ -827,7 +827,7 @@ get_de_results_from_env <- function(env, chosen_contrast, backend = c("deseq2", 
     # both reference-level coding (single coefficient '<Factor>_<Lvl>_vs_<Ref>',
     # as used by current RNA-seq payloads) and cell-means coding
     # ('<Factor><Lvl>' per level, as used by older payloads). DESeq2 also
-    # handles level-name mangling (e.g. 'Oxidative stress' -> 'Oxidative.stress'
+    # handles level-name mangling (e.g. 'Treatment A' -> 'Treatment.A'
     # inside resultsNames) internally for this form, so we no longer need to
     # rebuild coefficient names with paste0(Factor, Numerator).
     res <- tryCatch(
