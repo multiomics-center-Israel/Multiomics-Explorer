@@ -124,25 +124,41 @@ check("[GSEA] ORA defaults unchanged by the new arguments",
       identical(e_ora, mummichog_pathway_evidence(p_old, "PW1", "A_vs_B",
                 visible = .MUMMICHOG_EV_VISIBLE, ec_skip = "# Features")))
 
-# ---- [GSEA] tint, labels, file names ----
-pv <- or_null(mummichog_sig_pvalues("gsea_ev", g_pw))
-check("[GSEA] tint uses GSEA BH FDR / raw p", identical(pv$adjusted, c(0.03, NA)) && identical(pv$nominal, c(0.01, NA)))
-check("[GSEA] NA never highlighted", identical(mummichog_sig_hits(pv, "padj", 0.05), c(TRUE, FALSE)))
-check("[GSEA] FDR label", identical(mummichog_padj_label("gsea_ev"), "padj cutoff (FDR)"))
+# ---- [GSEA] tint (GSEA results table unchanged), file names ----
+check("[GSEA] GSEA results table tint unchanged",
+      identical(mummichog_sig_pvalues("gsea", gsea_table)$adjusted, c(0.03, NA)) &&
+      identical(mummichog_padj_label("gsea"), "padj cutoff (FDR)"))
 check("[GSEA] evidence file name",
       identical(mummichog_evidence_filename("A_vs_B", "map00003", suffix = "gsea_evidence"),
                 "mummichog_A_vs_B_map00003_gsea_evidence.xlsx"))
 
-# ---- [GSEA] D4 pointer (needs shiny + DT, already app dependencies) ----
+# ---- [GSEA] Pathway Details under the GSEA table (needs shiny + DT) ----
+# Matches ASCII text only, so the checks do not depend on the R session locale.
 if (requireNamespace("shiny", quietly = TRUE) && requireNamespace("DT", quietly = TRUE)) {
   ids  <- list(dt = "x_dt", action = "x_act", download = "x_dl")
-  html <- function(kind, flag) as.character(mummichog_details_ui(kind, e_ora, ids, handoff = FALSE,
-                                                                 gsea_evidence_tab = flag))
-  has <- function(x) grepl(MUMMICHOG_GSEA_EVIDENCE_POINTER, x, fixed = TRUE)
-  check("[GSEA] pointer shown under GSEA when evidence exists", has(html("gsea", TRUE)))
-  check("[GSEA] no pointer without evidence", !has(html("gsea", FALSE)))
-  check("[GSEA] no pointer under ORA", !has(html("ora", TRUE)))
-} else cat("SKIP pointer checks (shiny/DT not installed)\n")
+  html <- function(kind, ev, ...) as.character(mummichog_details_ui(kind, ev, ids, handoff = FALSE, ...))
+  has  <- function(x, txt) grepl(txt, x, fixed = TRUE)
+  h_ora  <- html("gsea", e_ora)
+  h_gsea <- html("gsea", e_g, gsea_evidence = TRUE)
+  check("[GSEA] GSEA table, no GSEA Evidence: ORA evidence + note (as before)",
+        has(h_ora, "ORA pathway evidence") && has(h_ora, MUMMICHOG_GSEA_EVIDENCE_NOTE) &&
+        !has(h_ora, MUMMICHOG_GSEA_NOT_BUILT_MSG))
+  check("[GSEA] GSEA table with GSEA Evidence: GSEA wording, no ORA note",
+        has(h_gsea, "GSEA pathway evidence") && !has(h_gsea, "ORA pathway evidence") &&
+        !has(h_gsea, MUMMICHOG_GSEA_EVIDENCE_NOTE))
+  check("[GSEA] not built: reason shown under the ORA evidence",
+        has(html("gsea", e_ora, gsea_note = "too few ECs"), "too few ECs"))
+  check("[GSEA] ORA table never shows GSEA wording or the reason",
+        !has(html("ora", e_ora, gsea_evidence = TRUE, gsea_note = "too few ECs"), "too few ECs") &&
+        !has(html("ora", e_ora, gsea_evidence = TRUE), "GSEA pathway evidence"))
+  e_n <- or_null(mummichog_pathway_evidence(v, "PWN", "A_vs_B", visible = .MUMMICHOG_GSEA_EV_VISIBLE,
+                                            ec_skip = .MUMMICHOG_GSEA_EV_EC_SKIP))
+  h_n <- html("gsea", e_n, gsea_evidence = TRUE)
+  check("[GSEA] flags: tie-sensitive and empty leading edge",
+        has(h_n, "Tie-sensitive") && has(h_n, "Empty leading edge"))
+  check("[GSEA] no flags when not recorded (NA) / leading edge not empty",
+        !has(h_gsea, "Tie-sensitive") && !has(h_gsea, "Empty leading edge"))
+} else cat("SKIP Pathway Details checks (shiny/DT not installed)\n")
 
 if (length(failed)) { cat("\n", length(failed), "check(s) failed\n"); quit(status = 1) }
 cat("\nAll checks passed\n")
