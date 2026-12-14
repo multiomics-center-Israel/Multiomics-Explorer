@@ -132,32 +132,67 @@ check("[GSEA] evidence file name",
       identical(mummichog_evidence_filename("A_vs_B", "map00003", suffix = "gsea_evidence"),
                 "mummichog_A_vs_B_map00003_gsea_evidence.xlsx"))
 
-# ---- [GSEA] Pathway Details under the GSEA table (needs shiny + DT) ----
+# ---- [GSEA] Pathway Details: ORA and GSEA sections (needs shiny + DT) ----
 # Matches ASCII text only, so the checks do not depend on the R session locale.
 if (requireNamespace("shiny", quietly = TRUE) && requireNamespace("DT", quietly = TRUE)) {
   ids  <- list(dt = "x_dt", action = "x_act", download = "x_dl")
-  html <- function(kind, ev, ...) as.character(mummichog_details_ui(kind, ev, ids, handoff = FALSE, ...))
+  gids <- list(dt = "g_dt", action = "g_act", download = "g_dl")
+  html <- function(kind, ev, gsea = NULL) as.character(  # no `gsea` arg: runs on the original code too
+    if (is.null(gsea)) mummichog_details_ui(kind, ev, ids, handoff = FALSE)
+    else mummichog_details_ui(kind, ev, ids, handoff = FALSE, gsea = gsea))
   has  <- function(x, txt) grepl(txt, x, fixed = TRUE)
-  h_ora  <- html("gsea", e_ora)
-  h_gsea <- html("gsea", e_g, gsea_evidence = TRUE)
-  check("[GSEA] GSEA table, no GSEA Evidence: ORA evidence + note (as before)",
-        has(h_ora, "ORA pathway evidence") && has(h_ora, MUMMICHOG_GSEA_EVIDENCE_NOTE) &&
-        !has(h_ora, MUMMICHOG_GSEA_NOT_BUILT_MSG))
-  check("[GSEA] GSEA table with GSEA Evidence: GSEA wording, no ORA note",
-        has(h_gsea, "GSEA pathway evidence") && !has(h_gsea, "ORA pathway evidence") &&
-        !has(h_gsea, MUMMICHOG_GSEA_EVIDENCE_NOTE))
-  check("[GSEA] not built: reason shown under the ORA evidence",
-        has(html("gsea", e_ora, gsea_note = "too few ECs"), "too few ECs"))
-  check("[GSEA] ORA table never shows GSEA wording or the reason",
-        !has(html("ora", e_ora, gsea_evidence = TRUE, gsea_note = "too few ECs"), "too few ECs") &&
-        !has(html("ora", e_ora, gsea_evidence = TRUE), "GSEA pathway evidence"))
+  pos  <- function(x, txt) regexpr(txt, x, fixed = TRUE)[1]
+  ORA_H <- "ORA pathway evidence"; GSEA_H <- "GSEA pathway evidence"
+  # No `gsea` (ORA tab, older payloads): the ORA section only.
+  for (k in c("summary", "ora", "gsea")) {
+    h <- html(k, e_ora)
+    check(paste("[ORA]", k, "details without gsea: ORA only"),
+          has(h, ORA_H) && !has(h, GSEA_H) && has(h, "x_dt") && !has(h, "g_dt") &&
+          identical(has(h, "ORA overlap"), k == "gsea"))
+  }
+  g_ok <- list(ev = e_g, ids = gids, note = NA_character_)
+  h_gs <- html("gsea", e_ora, g_ok)
+  h_su <- html("summary", e_ora, g_ok)
+  check("[GSEA] GSEA table: GSEA section first, then the ORA section with its note",
+        has(h_gs, GSEA_H) && has(h_gs, ORA_H) && pos(h_gs, GSEA_H) < pos(h_gs, ORA_H) &&
+        has(h_gs, "ORA overlap") && pos(h_gs, "g_dt") < pos(h_gs, "x_dt"))
+  check("[GSEA] Summary table: ORA section first, then GSEA; no ORA-overlap note",
+        pos(h_su, ORA_H) < pos(h_su, GSEA_H) && !has(h_su, "ORA overlap") &&
+        pos(h_su, "x_dt") < pos(h_su, "g_dt"))
+  check("[GSEA] each section has its own table and download",
+        all(vapply(c("x_dt", "x_dl", "x_act", "g_dt", "g_dl", "g_act"), function(i) has(h_gs, i), logical(1))))
+  check("[GSEA] one pathway title only", lengths(regmatches(h_gs, gregexpr("plot-title full", h_gs))) == 1L)
+  check("[GSEA] header: stored values, 3 significant digits",
+        has(h_gs, "ES 0.4") && has(h_gs, "NES 1.1") && has(h_gs, "GSEA raw p 0.01") &&
+        has(h_gs, "GSEA BH FDR 0.03") && has(h_gs, "Ranked ECs 3") && has(h_gs, "Leading-edge ECs 2"))
+  s_round <- g_pw[1, ]; s_round$ES <- 0.123456; s_round[["Ranked ECs"]] <- 1234
+  hr <- as.character(mummichog_gsea_header_ui(s_round))
+  check("[GSEA] header rounds ES only for display, counts as stored",
+        has(hr, "ES 0.123 ") && !has(hr, "0.123456") && has(hr, "Ranked ECs 1234"))
+  check("[GSEA] header shows NA for a missing p-value", has(as.character(mummichog_gsea_header_ui(g_pw[2, ])), "GSEA raw p NA"))
   e_n <- or_null(mummichog_pathway_evidence(v, "PWN", "A_vs_B", visible = .MUMMICHOG_GSEA_EV_VISIBLE,
                                             ec_skip = .MUMMICHOG_GSEA_EV_EC_SKIP))
-  h_n <- html("gsea", e_n, gsea_evidence = TRUE)
+  h_n <- html("gsea", e_ora, list(ev = e_n, ids = gids, note = NA_character_))
   check("[GSEA] flags: tie-sensitive and empty leading edge",
         has(h_n, "Tie-sensitive") && has(h_n, "Empty leading edge"))
   check("[GSEA] no flags when not recorded (NA) / leading edge not empty",
-        !has(h_gsea, "Tie-sensitive") && !has(h_gsea, "Empty leading edge"))
+        !has(h_gs, "Tie-sensitive") && !has(h_gs, "Empty leading edge"))
+  # Missing data: a one-line note for the missing section, the other one intact.
+  e_none <- or_null(mummichog_pathway_evidence(v, "PW1", "A_vs_B", visible = .MUMMICHOG_GSEA_EV_VISIBLE,
+                                               ec_skip = .MUMMICHOG_GSEA_EV_EC_SKIP))
+  h <- html("summary", e_ora, list(ev = e_none, ids = gids, note = NA_character_))
+  check("[GSEA] pathway without GSEA rows: one-line note, ORA table kept",
+        identical(e_none$status, "none") && has(h, MUMMICHOG_GSEA_NO_EVIDENCE_MSG) && !has(h, "g_dt") && has(h, "x_dt"))
+  e_ora_none <- mummichog_pathway_evidence(p_old, "PWG", "A_vs_B")
+  h <- html("gsea", e_ora_none, g_ok)
+  check("[GSEA] pathway without ORA rows: ORA note, GSEA table kept",
+        identical(e_ora_none$status, "none") && has(h, ORA_H) && has(h, "No ORA evidence") &&
+        has(h, "g_dt") && !has(h, "x_dt"))
+  h <- html("gsea", e_ora, list(ev = NULL, ids = gids, note = "too few ECs"))
+  check("[GSEA] not built: reason in the GSEA section, ORA table kept",
+        has(h, MUMMICHOG_GSEA_NOT_BUILT_MSG) && has(h, "too few ECs") && !has(h, "g_dt") && has(h, "x_dt"))
+  h <- html("gsea", e_ora, list(ev = NULL, ids = gids, note = NA_character_))
+  check("[GSEA] unavailable: one-line note", has(h, MUMMICHOG_GSEA_UNAVAILABLE_MSG) && !has(h, "g_dt"))
 } else cat("SKIP Pathway Details checks (shiny/DT not installed)\n")
 
 if (length(failed)) { cat("\n", length(failed), "check(s) failed\n"); quit(status = 1) }
