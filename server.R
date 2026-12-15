@@ -203,7 +203,33 @@ app_server <- function(input, output, session) {
   output$sample_corr_heatmap <- renderPlotly(
     make_sample_corr_plotly(rnaseq_env)
   ) |> shiny::bindCache("rna_corr_heatmap")
-  
+
+  # Batch-corrected counterparts (optional batch_qc$corrected). ui.R shows each
+  # one only when its own object is in the payload.
+  output$pca_3d_bc_ui <- plotly::renderPlotly({
+    p3d <- get_batch_corrected_obj(rnaseq_env, "pca_3d")
+    shiny::validate(shiny::need(!is.null(p3d), "Batch-corrected 3D PCA not available."))
+    p3d
+  }) |> shiny::bindCache("rna_pca_3d_bc")
+
+  output$pca_pc1_pc2_bc_plot <- plotly::renderPlotly({
+    pr <- get_batch_corrected_obj(rnaseq_env, "pca_object")
+    shiny::validate(shiny::need(!is.null(pr), "Batch-corrected PCA not available."))
+    make_pca_plotly(rnaseq_env, 1, 2, pca = pr)
+  }) |> shiny::bindCache("rna_pca_12_bc")
+
+  output$pca_pc1_pc3_bc_plot <- plotly::renderPlotly({
+    pr <- get_batch_corrected_obj(rnaseq_env, "pca_object")
+    shiny::validate(shiny::need(!is.null(pr), "Batch-corrected PCA not available."))
+    make_pca_plotly(rnaseq_env, 1, 3, pca = pr)
+  }) |> shiny::bindCache("rna_pca_13_bc")
+
+  output$sample_corr_bc_heatmap <- renderPlotly({
+    m <- get_batch_corrected_obj(rnaseq_env, "expr_norm")
+    shiny::validate(shiny::need(!is.null(m), "Batch-corrected expression matrix not available."))
+    make_sample_corr_plotly(rnaseq_env, expr = m)
+  }) |> shiny::bindCache("rna_corr_heatmap_bc")
+
   
   ## ---- Subtab: DE Genes ----
   
