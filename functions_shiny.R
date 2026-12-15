@@ -818,7 +818,7 @@ batch_correction_label <- function(env) {
   cols <- if (is.character(cols)) cols[!is.na(cols) & nzchar(cols)] else character(0)
   parts <- c(
     if (!is.null(method)) paste0("Correction method: ", method),
-    if (length(cols) > 0) paste0(if (length(cols) > 1) "Batch columns: " else "Batch column: ",
+    if (length(cols) > 0) paste0(if (length(cols) > 1) "batch columns: " else "batch column: ",
                                  paste(cols, collapse = ", "))
   )
   if (length(parts) == 0) return(NULL)
