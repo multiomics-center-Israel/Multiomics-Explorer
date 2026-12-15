@@ -261,7 +261,8 @@ label[for$='_fc_cutoff'] {
                 uncorrected = shinycssloaders::withSpinner(plotly::plotlyOutput("pca_3d_ui", height = "600px"), type = 4),
                 corrected   = shinycssloaders::withSpinner(plotly::plotlyOutput("pca_3d_bc_ui", height = "600px"), type = 4),
                 available   = !is.null(get_batch_corrected_obj(rnaseq_env, "pca_3d")),
-                note        = BATCH_CORRECTED_PCA_NOTE
+                note        = BATCH_CORRECTED_PCA_NOTE,
+                label_id    = "pca_3d_bc_label"
               ),
               br(), hr(),
               
@@ -271,7 +272,8 @@ label[for$='_fc_cutoff'] {
                 uncorrected = pca_2d_panels_ui("pca_pc1_pc2_plot", "pca_pc1_pc3_plot"),
                 corrected   = pca_2d_panels_ui("pca_pc1_pc2_bc_plot", "pca_pc1_pc3_bc_plot"),
                 available   = !is.null(get_batch_corrected_obj(rnaseq_env, "pca_object")),
-                note        = BATCH_CORRECTED_PCA_NOTE
+                note        = BATCH_CORRECTED_PCA_NOTE,
+                label_id    = "pca_2d_bc_label"
               ),
               
               br(), hr(),
@@ -281,7 +283,8 @@ label[for$='_fc_cutoff'] {
               batch_corrected_tabs_ui(
                 uncorrected = sample_dist_panel_ui("sample_corr_heatmap"),
                 corrected   = sample_dist_panel_ui("sample_corr_bc_heatmap"),
-                available   = !is.null(get_batch_corrected_obj(rnaseq_env, "expr_norm"))
+                available   = !is.null(get_batch_corrected_obj(rnaseq_env, "expr_norm")),
+                label_id    = "sample_dist_bc_label"
               )
             ),
             

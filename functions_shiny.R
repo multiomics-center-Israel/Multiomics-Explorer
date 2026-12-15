@@ -785,18 +785,44 @@ get_batch_corrected_obj <- function(env, name) {
 
 # Data-structure section with "Uncorrected" / "Batch-corrected" tabs when a
 # batch-corrected version is available; otherwise the uncorrected content
-# alone, exactly as without batch correction. `note`: optional extra text
-# under the batch-corrected content.
-batch_corrected_tabs_ui <- function(uncorrected, corrected, available, note = NULL) {
+# alone, exactly as without batch correction. Uncorrected is the default tab.
+# `note`: optional extra text under the batch-corrected content.
+# `label_id`: optional uiOutput ID for the correction method and batch columns;
+# filled from app_server(), since they come from the payload (see
+# batch_correction_label()) and ui.R holds generic content only.
+batch_corrected_tabs_ui <- function(uncorrected, corrected, available, note = NULL,
+                                    label_id = NULL) {
   if (!isTRUE(available)) return(uncorrected)
   bslib::navset_tab(
+    selected = "Uncorrected",
     bslib::nav_panel("Uncorrected", uncorrected),
     bslib::nav_panel(
       "Batch-corrected",
       corrected,
-      shiny::helpText("Computed on batch-corrected values.", note)
+      shiny::helpText("Computed on batch-corrected values.", note),
+      if (!is.null(label_id)) shiny::uiOutput(label_id)
     )
   )
+}
+
+# One line naming the batch correction that ran, from the payload's
+# batch_qc$method and batch_qc$batch_cols, e.g.
+# "Correction method: limma; batch column: Batch". NULL when neither is recorded.
+batch_correction_label <- function(env) {
+  bq <- env_get_optional(env, "batch_qc")
+  if (!is.list(bq)) return(NULL)
+  method <- bq$method
+  method <- if (is.character(method) && length(method) == 1 && !is.na(method) &&
+                nzchar(method)) method
+  cols <- bq$batch_cols
+  cols <- if (is.character(cols)) cols[!is.na(cols) & nzchar(cols)] else character(0)
+  parts <- c(
+    if (!is.null(method)) paste0("Correction method: ", method),
+    if (length(cols) > 0) paste0(if (length(cols) > 1) "Batch columns: " else "Batch column: ",
+                                 paste(cols, collapse = ", "))
+  )
+  if (length(parts) == 0) return(NULL)
+  paste(parts, collapse = "; ")
 }
 
 # 2D PCA panels (PC1 vs PC2, PC1 vs PC3) of the Data structure sub-tab, for

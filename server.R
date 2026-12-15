@@ -230,6 +230,14 @@ app_server <- function(input, output, session) {
     make_sample_corr_plotly(rnaseq_env, expr = m)
   }) |> shiny::bindCache("rna_corr_heatmap_bc")
 
+  # Correction method and batch columns under each batch-corrected tab.
+  for (label_id in c("pca_3d_bc_label", "pca_2d_bc_label", "sample_dist_bc_label")) {
+    output[[label_id]] <- shiny::renderUI({
+      label <- batch_correction_label(rnaseq_env)
+      if (!is.null(label)) shiny::helpText(label)
+    })
+  }
+
   
   ## ---- Subtab: DE Genes ----
   
