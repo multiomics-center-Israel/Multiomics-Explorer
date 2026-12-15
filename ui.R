@@ -251,55 +251,40 @@ label[for$='_fc_cutoff'] {
             bslib::nav_panel(
               "Data structure",
               
+              # Each section gets "Uncorrected" / "Batch-corrected" tabs only when
+              # the payload holds that section's batch-corrected object
+              # (batch_qc$corrected); otherwise it is shown as before.
+
               # 3D PCA - iframe output
               h4("3D PCA", class = "plot-title full"),
-              shinycssloaders::withSpinner(plotly::plotlyOutput("pca_3d_ui", height = "600px"), type = 4),
+              batch_corrected_tabs_ui(
+                uncorrected = shinycssloaders::withSpinner(plotly::plotlyOutput("pca_3d_ui", height = "600px"), type = 4),
+                corrected   = shinycssloaders::withSpinner(plotly::plotlyOutput("pca_3d_bc_ui", height = "600px"), type = 4),
+                available   = !is.null(get_batch_corrected_obj(rnaseq_env, "pca_3d")),
+                note        = BATCH_CORRECTED_PCA_NOTE,
+                label_id    = "pca_3d_bc_label"
+              ),
               br(), hr(),
               
-              # 2D PCA - PC1 vs PC2
+              # 2D PCA - PC1 vs PC2 and PC1 vs PC3
               h4("2D PCA", class = "plot-title full"),
-              fluidRow(
-                column(width = 1),
-                column(
-                  width = 10,
-                  h4("PC1 vs PC2"),
-                  shinycssloaders::withSpinner(
-                    plotlyOutput("pca_pc1_pc2_plot", width = "100%"),
-                    type = 4
-                  )
-                ),
-                column(width = 1)
-              ),
-              br(),
-              
-              # 2D PCA - PC1 vs PC3
-              fluidRow(
-                column(width = 1),
-                column(
-                  width = 10,
-                  h4("PC1 vs PC3"),
-                  shinycssloaders::withSpinner(
-                    plotlyOutput("pca_pc1_pc3_plot", width = "100%"),
-                    type = 4
-                  )
-                ),
-                column(width = 1)
+              batch_corrected_tabs_ui(
+                uncorrected = pca_2d_panels_ui("pca_pc1_pc2_plot", "pca_pc1_pc3_plot"),
+                corrected   = pca_2d_panels_ui("pca_pc1_pc2_bc_plot", "pca_pc1_pc3_bc_plot"),
+                available   = !is.null(get_batch_corrected_obj(rnaseq_env, "pca_object")),
+                note        = BATCH_CORRECTED_PCA_NOTE,
+                label_id    = "pca_2d_bc_label"
               ),
               
               br(), hr(),
               
               # Sample distance heatmap (interactive)
               h4("Sample Distance Heatmap", class = "plot-title full"),
-              fluidRow(
-                column(width = 1),
-                column(
-                  width = 10,
-                  shinycssloaders::withSpinner(
-                    plotlyOutput("sample_corr_heatmap", height = "700px"),
-                    type = 4
-                  )
-                ),
-                column(width = 1)
+              batch_corrected_tabs_ui(
+                uncorrected = sample_dist_panel_ui("sample_corr_heatmap"),
+                corrected   = sample_dist_panel_ui("sample_corr_bc_heatmap"),
+                available   = !is.null(get_batch_corrected_obj(rnaseq_env, "expr_norm")),
+                label_id    = "sample_dist_bc_label"
               )
             ),
             

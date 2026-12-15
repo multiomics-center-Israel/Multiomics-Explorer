@@ -652,15 +652,32 @@ get_pca_aesthetics <- function(env) {
   list(shape = shape_col, color = color_col)
 }
 
-make_pca_plotly <- function(env, pc_x, pc_y) {
+# `pca`: optional prcomp to draw instead of env$pca_object (e.g. the
+# batch-corrected PCA); NULL (default) keeps the existing behavior.
+make_pca_plotly <- function(env, pc_x, pc_y, pca = NULL) {
   shiny::validate(
-    shiny::need(exists("pca_object",  envir = env, inherits = FALSE), "pca_object is not available."),
+    shiny::need(!is.null(pca) || exists("pca_object", envir = env, inherits = FALSE),
+                "pca_object is not available."),
     shiny::need(exists("sample_meta", envir = env, inherits = FALSE), "sample_meta is not available.")
   )
 
-  pr          <- get("pca_object",  envir = env, inherits = FALSE)
+  pr          <- if (is.null(pca)) get("pca_object", envir = env, inherits = FALSE) else pca
   sample_meta <- get("sample_meta", envir = env, inherits = FALSE)
   aes         <- get_pca_aesthetics(env)
+
+  if (!is.null(pca)) {
+    # Scores are paired with sample_meta by position below, so a supplied PCA
+    # must hold the same samples in the same order (by either form of sample ID).
+    pca_ids <- if (inherits(pca, "prcomp")) rownames(pca$x)
+    same_samples <- !is.null(pca_ids) && (
+      identical(pca_ids, rownames(sample_meta)) ||
+        ("SampleID" %in% names(sample_meta) &&
+           identical(pca_ids, as.character(sample_meta$SampleID))))
+    shiny::validate(
+      shiny::need(inherits(pca, "prcomp"), "The supplied PCA is not a prcomp object."),
+      shiny::need(same_samples, "The samples of the supplied PCA do not match sample_meta.")
+    )
+  }
 
   shiny::validate(
     shiny::need(!is.null(aes$color) && !is.na(aes$color) &&
@@ -739,12 +756,110 @@ make_pca_plotly <- function(env, pc_x, pc_y) {
   )
 }
 
-make_sample_corr_plotly <- function(env) {
+# `expr`: optional matrix to draw instead of env$expr_norm (e.g. the
+# batch-corrected matrix); NULL (default) keeps the existing behavior.
+make_sample_corr_plotly <- function(env, expr = NULL) {
+  if (!is.null(expr)) {
+    shiny::validate(
+      shiny::need(is.matrix(expr) && is.numeric(expr) && !is.null(colnames(expr)),
+                  "The supplied expression matrix is not a numeric matrix with sample names.")
+    )
+    return(make_sample_correlation_heatmap_plotly(expr))
+  }
   shiny::validate(
     shiny::need(exists("expr_norm", envir = env, inherits = FALSE), "expr_norm is not available.")
   )
   make_sample_correlation_heatmap_plotly(get("expr_norm", envir = env))
 }
+
+# Batch-corrected counterpart of a canonical payload object (`pca_object`,
+# `pca_3d` or `expr_norm`), from the optional `batch_qc$corrected` block.
+# NULL when this entry is absent: no correction ran, the payload predates the
+# block, or the omics does not fill it. Each entry is checked on its own, since
+# one can be missing while the others exist (e.g. a 3D PCA skipped upstream).
+get_batch_corrected_obj <- function(env, name) {
+  bq <- env_get_optional(env, "batch_qc")
+  if (!is.list(bq) || !is.list(bq$corrected)) return(NULL)
+  bq$corrected[[name]]
+}
+
+# Data-structure section with "Uncorrected" / "Batch-corrected" tabs when a
+# batch-corrected version is available; otherwise the uncorrected content
+# alone, exactly as without batch correction. Uncorrected is the default tab.
+# `note`: optional extra text under the batch-corrected content.
+# `label_id`: optional uiOutput ID for the correction method and batch columns;
+# filled from app_server(), since they come from the payload (see
+# batch_correction_label()) and ui.R holds generic content only.
+batch_corrected_tabs_ui <- function(uncorrected, corrected, available, note = NULL,
+                                    label_id = NULL) {
+  if (!isTRUE(available)) return(uncorrected)
+  bslib::navset_tab(
+    selected = "Uncorrected",
+    bslib::nav_panel("Uncorrected", uncorrected),
+    bslib::nav_panel(
+      "Batch-corrected",
+      corrected,
+      shiny::helpText("Computed on batch-corrected values.", note),
+      if (!is.null(label_id)) shiny::uiOutput(label_id)
+    )
+  )
+}
+
+# One line naming the batch correction that ran, from the payload's
+# batch_qc$method and batch_qc$batch_cols, e.g.
+# "Correction method: limma; batch column: Batch". NULL when neither is recorded.
+batch_correction_label <- function(env) {
+  bq <- env_get_optional(env, "batch_qc")
+  if (!is.list(bq)) return(NULL)
+  method <- bq$method
+  method <- if (is.character(method) && length(method) == 1 && !is.na(method) &&
+                nzchar(method)) method
+  cols <- bq$batch_cols
+  cols <- if (is.character(cols)) cols[!is.na(cols) & nzchar(cols)] else character(0)
+  parts <- c(
+    if (!is.null(method)) paste0("Correction method: ", method),
+    if (length(cols) > 0) paste0(if (length(cols) > 1) "batch columns: " else "batch column: ",
+                                 paste(cols, collapse = ", "))
+  )
+  if (length(parts) == 0) return(NULL)
+  paste(parts, collapse = "; ")
+}
+
+# 2D PCA panels (PC1 vs PC2, PC1 vs PC3) of the Data structure sub-tab, for
+# the given output IDs. Same markup as the original inline layout.
+pca_2d_panels_ui <- function(id_pc12, id_pc13) {
+  pc_row <- function(title, id) {
+    shiny::fluidRow(
+      shiny::column(width = 1),
+      shiny::column(
+        width = 10,
+        shiny::h4(title),
+        shinycssloaders::withSpinner(plotly::plotlyOutput(id, width = "100%"), type = 4)
+      ),
+      shiny::column(width = 1)
+    )
+  }
+  shiny::tagList(pc_row("PC1 vs PC2", id_pc12), shiny::br(), pc_row("PC1 vs PC3", id_pc13))
+}
+
+# Sample distance heatmap panel of the Data structure sub-tab, for the given
+# output ID. Same markup as the original inline layout.
+sample_dist_panel_ui <- function(id) {
+  shiny::fluidRow(
+    shiny::column(width = 1),
+    shiny::column(
+      width = 10,
+      shinycssloaders::withSpinner(plotly::plotlyOutput(id, height = "700px"), type = 4)
+    ),
+    shiny::column(width = 1)
+  )
+}
+
+# Note for the batch-corrected PCA tabs.
+BATCH_CORRECTED_PCA_NOTE <- paste(
+  "The PCA is fitted separately from the uncorrected one,",
+  "so positions and axes are not comparable between the tabs."
+)
 
 ## ---- Subtab: DE Genes/Protein ----
 
