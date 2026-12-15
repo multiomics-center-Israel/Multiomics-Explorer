@@ -10031,7 +10031,8 @@ wire_enrichment <- function(session, input, output, env, id_prefix, tabs_id,
 # Displays the PRE-COMPUTED `mummichog` object of the metabolomics payload
 # (nothing is recomputed). Payload contract, per contrast (list name = contrast):
 #   title, subtitle, slug, summary_table, ora_table, gsea_table (+ legacy
-#   `table` = alias of ora_table), optional evidence tables and p_cutoff.
+#   `table` = alias of ora_table), optional evidence tables and p_cutoff, and
+#   the optional GSEA Evidence tables + note (gsea_evidence_*; newer payloads).
 # Any serialized ggplot objects in an entry (ora_plot / gsea_plot / legacy
 # `plot`) are IGNORED: the ORA / GSEA plots are rebuilt interactively from the
 # result tables, so payloads without the stored plots behave identically.
@@ -10071,6 +10072,10 @@ mummichog_entry_parts <- function(entry) {
               # payloads do not -> Pathway Details stays off, the tab is unchanged).
               evidence_pathway = NULL, evidence_ec = NULL, evidence_feature = NULL,
               overview_table = NULL, evidence_present = FALSE,
+              # GSEA Evidence (optional; never part of the visibility rule).
+              gsea_evidence_pathway = NULL, gsea_evidence_ec = NULL,
+              gsea_evidence_feature = NULL, gsea_evidence_note = NA_character_,
+              gsea_evidence_present = FALSE,
               # cutoff of the plots' dashed reference line (upstream passes the
               # Mummichog config p_cutoff to both plot functions; default 0.05)
               p_cutoff = 0.05)
@@ -10097,6 +10102,14 @@ mummichog_entry_parts <- function(entry) {
   if (length(pc) == 1L && is.finite(pc) && pc > 0 && pc < 1) out$p_cutoff <- pc
   out$evidence_present <- any(c("evidence_pathway_table", "evidence_ec_table",
                                 "evidence_feature_table") %in% names(entry))
+  out$gsea_evidence_pathway <- tbl(get1("gsea_evidence_pathway_table"))
+  out$gsea_evidence_ec      <- tbl(get1("gsea_evidence_ec_table"))
+  out$gsea_evidence_feature <- tbl(get1("gsea_evidence_feature_table"))
+  out$gsea_evidence_note    <- str1(get1("gsea_evidence_note"))
+  # Older payloads lack these NAMES (no GSEA Evidence tab); a NULL value with the
+  # name present means "GSEA not run" or "not built" (gsea_evidence_note says why).
+  out$gsea_evidence_present <- any(c("gsea_evidence_pathway_table", "gsea_evidence_ec_table",
+                                     "gsea_evidence_feature_table", "gsea_evidence_note") %in% names(entry))
   out
 }
 
@@ -10401,6 +10414,57 @@ MUMMICHOG_SELECT_INSTRUCTION <- "Select one or more features to open them in the
   "Feature log2FC (DE)"                     = c("feature", "Feature log2FC (DE)"),
   "Link agreement"                          = c("feature", "Agreement"))
 
+# ---- GSEA Evidence (optional payload fields gsea_evidence_*) -----------------
+# When the payload carries the GSEA Evidence fields, a row click in the Summary or
+# GSEA table opens Pathway Details with two sections: ORA evidence (unchanged)
+# and GSEA evidence (GSEA first on the GSEA table, ORA first on the Summary
+# table). The GSEA evidence is built by the SAME code as the ORA evidence
+# (mummichog_gsea_evidence_view() puts the GSEA tables in the evidence slots).
+# Older payloads: ORA evidence only, exactly as before. Nothing is recomputed:
+# rows are only reordered for display.
+MUMMICHOG_GSEA_EV_SENTENCE <- paste(
+  "GSEA pathway evidence — every ranked empirical compound (EC) of the pathway,",
+  "leading-edge ECs first; putative compound assignments.")
+MUMMICHOG_GSEA_EV_INTRO <- paste(
+  "Three facts are kept apart: every EC listed is a ranked member of the pathway",
+  "(GSEA ranks all ECs, with no significance cutoff); 'In leading edge' marks the",
+  "ECs that carry the pathway's enrichment score; 'Determines EC score' marks a",
+  "feature whose statistic equals its EC's score exactly (tied features are all",
+  "marked). A feature can determine the score of an EC outside the leading edge.",
+  "EC scores and feature statistics are shown to 6 significant digits; use",
+  "'Determines EC score', not the rounded numbers. A blank cell means the value",
+  "is not available.")
+MUMMICHOG_GSEA_NO_EVIDENCE_MSG <- "No GSEA Evidence rows are available for this pathway."
+MUMMICHOG_GSEA_NOT_BUILT_MSG <- "GSEA Evidence was not built for this contrast."
+MUMMICHOG_GSEA_UNAVAILABLE_MSG <- "GSEA Evidence is not available for this contrast."
+# GSEA Evidence columns in display order (same structure as .MUMMICHOG_EV_VISIBLE).
+# `In leading edge` and `EC score` are read from the FEATURE table, which carries
+# the EC's own values, so they never depend on the EC join.
+.MUMMICHOG_GSEA_EV_VISIBLE <- list(
+  "Feature"                                 = c("feature", "Feature"),
+  "Empirical compound"                      = c("feature", "EmpiricalCompound"),
+  "In leading edge"                         = c("feature", "In leading edge"),
+  "EC score"                                = c("feature", "EC score"),
+  "Determines EC score"                     = c("feature", "Determines EC score"),
+  "Feature statistic (MetaboAnalyst input)" = c("feature", "Feature statistic (MetaboAnalyst input)"),
+  "Score-determining features in EC"        = c("ec",      "Score-determining features"),
+  "Features in EC"                          = c("ec",      "# Features"),
+  "Candidate metabolite name(s) (putative)" = c("feature", "Candidate metabolite name(s) (putative)"),
+  "Original annotation"                     = c("feature", "Original annotation"),
+  "Annotation confidence"                   = c("feature", "Annotation confidence"),
+  "Pathway candidate KEGG ID(s)"            = c("feature", "Pathway candidate(s) matched by feature"),
+  "m/z"                                     = c("feature", "m/z"),
+  "RT"                                      = c("feature", "RT"),
+  "Polarity"                                = c("feature", "Polarity"),
+  "Adduct/ion"                              = c("feature", "Adduct/ion"),
+  "Feature p-value"                         = c("feature", "Feature p-value"),
+  "Feature log2FC (DE)"                     = c("feature", "Feature log2FC (DE)"),
+  "Link agreement"                          = c("feature", "Agreement"))
+# EC columns not repeated as "EC <name>" in the download: already shown above,
+# or identical by construction to the feature-level copy (the EC's flag / score).
+.MUMMICHOG_GSEA_EV_EC_SKIP <- c("# Features", "Score-determining features",
+                                "In leading edge", "EC score")
+
 #' Pathway Details state of one contrast's parts:
 #'   "absent"   - the entry carries no evidence object (older payload): details off,
 #'                result tables behave exactly as before;
@@ -10414,6 +10478,64 @@ mummichog_evidence_status <- function(parts) {
   if (!.mummichog_is_table(ft) || !all(.MUMMICHOG_EV_REQUIRED %in% names(ft)))
     return("unusable")
   "ok"
+}
+
+#' GSEA Evidence tab state of one contrast's parts. Never errors.
+#'   "hidden"      - older payload (no gsea_evidence_* names) or GSEA not run
+#'   "not_built"   - GSEA ran, evidence not built; gsea_evidence_note says why
+#'   "unavailable" - GSEA ran, names present, but no pathway table and no note
+#'   "ok"          - the pathway table can be shown
+#' @noRd
+mummichog_gsea_evidence_state <- function(parts) {
+  if (!is.list(parts) || !isTRUE(parts$gsea_evidence_present) || is.null(parts$gsea_table))
+    return("hidden")
+  if (!is.null(parts$gsea_evidence_pathway)) return("ok")
+  if (length(parts$gsea_evidence_note) == 1L && !is.na(parts$gsea_evidence_note)) return("not_built")
+  "unavailable"
+}
+
+#' Display order of the GSEA Evidence feature rows (presentation only: rows are
+#' reordered, no value is computed or changed), mirroring the pipeline report's
+#' rule (multiomics-core mmc_gsea_evidence_ec_order()): leading-edge ECs first,
+#' then the other ranked ECs; within each group by signed EC score in the
+#' enrichment's direction (descending for ES > 0, ascending for ES < 0), EC id
+#' breaking ties; EC id only when ES is NA or 0. Pathways keep their stored order
+#' and features keep their stored order within an EC. Returns `ft` unchanged
+#' when a needed column is missing. Never drops or adds a row.
+#' @noRd
+mummichog_gsea_display_order <- function(ft, ec, pw) {
+  if (!.mummichog_is_table(ft) || !.mummichog_is_table(ec) ||
+      !all(c(.MUMMICHOG_EV_KEYS, "In leading edge", "EC score") %in% names(ec)) ||
+      !all(.MUMMICHOG_EV_KEYS %in% names(ft)))
+    return(ft)
+  es <- if (is.data.frame(pw) && all(c("Pathway", "ES") %in% names(pw)))
+    .mummichog_num(pw, "ES")[match(as.character(ec$Pathway), as.character(pw$Pathway))]
+  else rep(NA_real_, nrow(ec))
+  key <- ifelse(!is.na(es) & es != 0, -sign(es) * .mummichog_num(ec, "EC score"), 0)
+  # Rank of each EC row; only compared between ECs of the same pathway.
+  ec_ord <- order(!as.logical(ec[["In leading edge"]]), key,
+                  as.character(ec$EmpiricalCompound), method = "radix")
+  ec_rank <- integer(nrow(ec)); ec_rank[ec_ord] <- seq_along(ec_ord)
+  k <- function(d) paste(as.character(d$Pathway), as.character(d$EmpiricalCompound), sep = "\r")
+  r <- ec_rank[match(k(ft), k(ec))]                 # no EC match -> NA -> last
+  pw_pos <- match(as.character(ft$Pathway), unique(as.character(ft$Pathway)))
+  ft <- ft[order(pw_pos, r, seq_len(nrow(ft)), method = "radix"), , drop = FALSE]
+  rownames(ft) <- NULL
+  ft
+}
+
+#' The contrast's parts with the GSEA Evidence tables in the slots the ORA
+#' Pathway Details code reads, so mummichog_evidence_status() and
+#' mummichog_pathway_evidence() are reused unchanged.
+#' @noRd
+mummichog_gsea_evidence_view <- function(parts) {
+  if (!is.list(parts)) return(parts)
+  parts$evidence_pathway <- parts$gsea_evidence_pathway
+  parts$evidence_ec      <- parts$gsea_evidence_ec
+  parts$evidence_feature <- mummichog_gsea_display_order(
+    parts$gsea_evidence_feature, parts$gsea_evidence_ec, parts$gsea_evidence_pathway)
+  parts$evidence_present <- !is.null(parts$gsea_evidence_pathway)
+  parts
 }
 
 #' Pathway ID for an exact pathway name: overview_table (covers ORA- and GSEA-only
@@ -10447,8 +10569,13 @@ mummichog_pathway_id <- function(parts, pathway) {
 #' (Pathway, EmpiricalCompound) -- many-to-one, so rows cannot multiply. If the
 #' EC table lacks the keys or repeats a key within the pathway, the EC fields are
 #' left out instead of guessing. Never errors.
+#' `visible` = column map (display name -> c(source table, column)); `ec_skip` =
+#' EC columns not repeated as "EC <name>". The defaults give the ORA evidence;
+#' the GSEA Evidence passes .MUMMICHOG_GSEA_EV_VISIBLE / .MUMMICHOG_GSEA_EV_EC_SKIP.
 #' @noRd
-mummichog_pathway_evidence <- function(parts, pathway, contrast = NULL) {
+mummichog_pathway_evidence <- function(parts, pathway, contrast = NULL,
+                                       visible = .MUMMICHOG_EV_VISIBLE,
+                                       ec_skip = "# Features") {
   pathway <- if (length(pathway) == 1L && !is.na(pathway)) as.character(pathway) else NA_character_
   pid <- mummichog_pathway_id(parts, pathway)
   ora <- if (is.list(parts)) parts$ora_table else NULL
@@ -10478,8 +10605,8 @@ mummichog_pathway_evidence <- function(parts, pathway, contrast = NULL) {
   cols[["Pathway"]] <- as.character(ft$Pathway)
   if (!is.na(pid)) cols[["Pathway ID"]] <- rep(pid, nrow(ft))
   used_ft <- "Pathway"
-  for (nm in names(.MUMMICHOG_EV_VISIBLE)) {
-    src <- .MUMMICHOG_EV_VISIBLE[[nm]]
+  for (nm in names(visible)) {
+    src <- visible[[nm]]
     if (src[1] == "feature" && src[2] %in% names(ft)) {
       cols[[nm]] <- ft[[src[2]]]; used_ft <- c(used_ft, src[2])
     } else if (src[1] == "ec" && !is.null(ec_idx) && src[2] %in% names(ec)) {
@@ -10488,13 +10615,13 @@ mummichog_pathway_evidence <- function(parts, pathway, contrast = NULL) {
   }
   for (nm in setdiff(names(ft), used_ft))                  # other feature columns
     if (!(nm %in% names(cols))) cols[[nm]] <- ft[[nm]]
-  if (!is.null(ec_idx)) for (nm in setdiff(names(ec), c(.MUMMICHOG_EV_KEYS, "# Features"))) {
+  if (!is.null(ec_idx)) for (nm in setdiff(names(ec), c(.MUMMICHOG_EV_KEYS, ec_skip))) {
     out_nm <- paste("EC", nm)                               # EC-level, e.g. "EC Agreement"
     if (!(out_nm %in% names(cols))) cols[[out_nm]] <- ec[[nm]][ec_idx]
   }
   data <- as.data.frame(cols, check.names = FALSE, stringsAsFactors = FALSE)
   if (nrow(data) != nrow(ft)) return(res)                  # cannot happen; never show it
-  vis <- intersect(names(.MUMMICHOG_EV_VISIBLE), names(data))
+  vis <- intersect(names(visible), names(data))
 
   pw <- parts$evidence_pathway; srow <- NULL
   if (is.data.frame(pw) && "Pathway" %in% names(pw)) {
@@ -10529,6 +10656,10 @@ render_mummichog_evidence_dt <- function(disp) {
     dt <- DT::formatSignif(dt, "Feature p-value", digits = 3)
   if ("Feature log2FC (DE)" %in% names(disp) && is.numeric(disp[["Feature log2FC (DE)"]]))
     dt <- DT::formatRound(dt, "Feature log2FC (DE)", digits = 3)
+  # GSEA Evidence only (the ORA display has neither column).
+  for (cl in c("EC score", "Feature statistic (MetaboAnalyst input)"))
+    if (cl %in% names(disp) && is.numeric(disp[[cl]]))
+      dt <- DT::formatSignif(dt, cl, digits = 6)
   dt
 }
 
@@ -10548,14 +10679,16 @@ mummichog_selected_features <- function(disp, rows) {
 
 #' Evidence download name: mummichog_<contrast>_<pathwayID>_evidence.xlsx (no
 #' date). Without a Pathway ID the sanitized pathway name is used, else "pathway".
+#' `suffix` replaces "evidence" (the GSEA Evidence uses "gsea_evidence").
 #' @noRd
-mummichog_evidence_filename <- function(contrast, pathway_id = NA, pathway = NULL) {
+mummichog_evidence_filename <- function(contrast, pathway_id = NA, pathway = NULL,
+                                        suffix = "evidence") {
   tag <- if (length(pathway_id) == 1L && !is.na(pathway_id) && nzchar(trimws(pathway_id)))
     pathway_id else if (length(pathway) == 1L && !is.na(pathway)) pathway else ""
   tag <- gsub("^_+|_+$", "", gsub("[^A-Za-z0-9_.-]+", "_", as.character(tag)))
   tag <- substr(tag, 1L, 60L)
   if (!nzchar(tag)) tag <- "pathway"
-  mummichog_dl_filename(contrast, paste0(tag, "_evidence"), "xlsx")
+  mummichog_dl_filename(contrast, paste0(tag, "_", suffix), "xlsx")
 }
 
 #' Feature-selection instruction above the evidence table: the Enrichment
@@ -10568,34 +10701,103 @@ mummichog_select_instruction <- function() {
 }
 
 #' Pathway Details section shown below a results table (same frame and title as
-#' the Enrichment selected-term section; no summary metadata line -- the
+#' the Enrichment selected-term section; no summary metadata line for ORA -- the
 #' pathway-level summary is in the download only). `ev` =
 #' mummichog_pathway_evidence(); `ids` = list(dt, action, download) output ids.
 #' The extra GSEA sentence appears only for kind == "gsea"; the selection
 #' instruction only when the Explorer hand-off is wired (`handoff`).
+#' `gsea` (Summary and GSEA tables of a payload with GSEA Evidence fields; NULL
+#' otherwise, which gives exactly the ORA-only section) = list(ev, ids, note):
+#' adds a GSEA evidence section under the same pathway title -- before the ORA
+#' section on the GSEA table, after it on the Summary table. `ev` NULL = no
+#' usable GSEA Evidence for the contrast (`note` = why it was not built, or NA).
 #' @noRd
-mummichog_details_ui <- function(kind, ev, ids, handoff = TRUE) {
+mummichog_details_ui <- function(kind, ev, ids, handoff = TRUE, gsea = NULL) {
   frame <- function(...) shiny::div(
     class = "mummichog-details",
     style = "margin-top:18px; padding-top:14px; border-top:1px solid #e5e5e5;", ...)
   msg <- function(txt) shiny::div(txt, style = "color:#888; padding:4px 0 8px;")
   title <- .enrich_title(ev$pathway)
-  if (identical(ev$status, "unavailable"))
-    return(frame(title, msg(MUMMICHOG_EVIDENCE_UNAVAILABLE_MSG)))
-  if (identical(ev$status, "none"))
-    return(frame(title, msg(if (isTRUE(ev$in_ora))
-      "No ORA evidence is available for this pathway." else MUMMICHOG_NO_EVIDENCE_MSG)))
-  frame(
-    title,
-    .enrich_section_h(MUMMICHOG_EVIDENCE_SENTENCE, top = "4px"),
-    if (identical(kind, "gsea")) shiny::div(MUMMICHOG_GSEA_EVIDENCE_NOTE, class = "text-muted",
-      style = "font-size:13px; line-height:1.5; margin:0 0 8px;"),
-    if (isTRUE(handoff)) mummichog_select_instruction(),
-    DT::DTOutput(ids$dt),
+  buttons <- function(i) list(
     shiny::div(style = "display:flex; justify-content:flex-end; margin-top:8px;",
-               shiny::uiOutput(ids$action)),
+               shiny::uiOutput(i$action)),
     shiny::div(style = "display:flex; justify-content:flex-end; margin-top:8px;",
-               shiny::downloadButton(ids$download, "Download table")))
+               shiny::downloadButton(i$download, "Download table")))
+  # ORA section (Shelly's content). Its sentence heads the section whenever a
+  # GSEA section is shown next to it (`head`), so both sections are titled.
+  ora_part <- function(head = FALSE, top = "4px") {
+    h <- .enrich_section_h(MUMMICHOG_EVIDENCE_SENTENCE, top = top)
+    if (identical(ev$status, "unavailable"))
+      return(list(if (head) h, msg(MUMMICHOG_EVIDENCE_UNAVAILABLE_MSG)))
+    if (identical(ev$status, "none"))
+      return(list(if (head) h, msg(if (isTRUE(ev$in_ora))
+        "No ORA evidence is available for this pathway." else MUMMICHOG_NO_EVIDENCE_MSG)))
+    c(list(h,
+           if (identical(kind, "gsea")) shiny::div(MUMMICHOG_GSEA_EVIDENCE_NOTE, class = "text-muted",
+             style = "font-size:13px; line-height:1.5; margin:0 0 8px;"),
+           if (isTRUE(handoff)) mummichog_select_instruction(),
+           DT::DTOutput(ids$dt)),
+      buttons(ids))
+  }
+  if (is.null(gsea)) return(do.call(frame, c(list(title), ora_part())))
+
+  # GSEA section: pathway-level values + flags in its header, then the table.
+  gsea_part <- function(top) {
+    h <- .enrich_section_h(MUMMICHOG_GSEA_EV_SENTENCE, top = top)
+    ge <- gsea$ev
+    if (is.null(ge) || identical(ge$status, "unavailable"))
+      return(list(h, msg(if (length(gsea$note) == 1L && !is.na(gsea$note))
+        paste(MUMMICHOG_GSEA_NOT_BUILT_MSG, "Reason:", gsea$note)   # tags escape the text
+        else MUMMICHOG_GSEA_UNAVAILABLE_MSG)))
+    if (identical(ge$status, "none")) return(list(h, msg(MUMMICHOG_GSEA_NO_EVIDENCE_MSG)))
+    flags <- mummichog_gsea_flags(ge$summary)
+    c(list(h,
+           mummichog_gsea_header_ui(ge$summary),
+           if (length(flags)) shiny::div(style = "color:#8a5a00; font-size:13px; margin:0 0 8px;",
+                                         lapply(flags, shiny::div)),
+           shiny::div(MUMMICHOG_GSEA_EV_INTRO, class = "text-muted",
+                      style = "font-size:13px; line-height:1.5; margin:0 0 8px;"),
+           if (isTRUE(handoff)) mummichog_select_instruction(),
+           DT::DTOutput(gsea$ids$dt)),
+      buttons(gsea$ids))
+  }
+  parts <- if (identical(kind, "gsea")) c(gsea_part("4px"), ora_part(TRUE, "22px"))
+           else c(ora_part(TRUE, "4px"), gsea_part("22px"))
+  do.call(frame, c(list(title), parts))
+}
+
+#' GSEA Evidence flags of one pathway (its gsea_evidence_pathway_table row):
+#' tie-sensitive leading edge, empty leading edge. NA = not recorded -> no flag.
+#' @noRd
+mummichog_gsea_flags <- function(s) {
+  if (!is.data.frame(s) || nrow(s) < 1L) return(character(0))
+  c(if ("Leading edge tie-sensitive" %in% names(s) &&
+        isTRUE(as.logical(s[["Leading edge tie-sensitive"]][1])))
+      paste("⚠ Tie-sensitive: this pathway's enrichment score, and so its",
+            "leading edge, can depend on the order of tied ECs."),
+    if ("Leading-edge ECs" %in% names(s) &&
+        isTRUE(suppressWarnings(as.numeric(s[["Leading-edge ECs"]][1])) == 0))
+      "Empty leading edge: no EC carries this pathway's enrichment score.")
+}
+
+#' Header line of the GSEA evidence section: the pathway's stored GSEA values
+#' (only the columns present). ES, NES and the p-values are shown to 3
+#' significant digits (display only; the download keeps the stored values);
+#' counts are shown as stored. NULL when there is no summary row.
+#' @noRd
+mummichog_gsea_header_ui <- function(s) {
+  if (!is.data.frame(s) || nrow(s) < 1L) return(NULL)
+  rounded <- c("ES", "NES", "GSEA raw p", "GSEA BH FDR")
+  cols <- c(rounded, "Ranked ECs", "Leading-edge ECs", "Leading-edge features")
+  cols <- intersect(cols, names(s))
+  if (!length(cols)) return(NULL)
+  val <- vapply(cols, function(cl) {
+    v <- s[[cl]][1]
+    if (is.na(v)) return("NA")
+    if (cl %in% rounded && is.numeric(v)) format(signif(v, 3)) else as.character(v)
+  }, character(1))
+  shiny::div(style = "font-size:13px; color:#2c3e50; margin:0 0 8px;",
+             paste(paste(cols, val), collapse = " · "))
 }
 
 # Selected-row style for the three RESULTS tables only: DataTables paints a
@@ -11082,6 +11284,20 @@ wire_mummichog <- function(session, input, output, env, id_prefix,
   parts_r <- shiny::reactive({
     cn <- sel(); if (is.null(cn)) NULL else parts_all[[cn]]
   })
+  # GSEA Evidence: the contrast's parts with the GSEA Evidence tables in the
+  # evidence slots (mummichog_gsea_evidence_view()).
+  gsea_view_r <- shiny::reactive({
+    p <- parts_r(); if (is.null(p)) NULL else mummichog_gsea_evidence_view(p)
+  })
+  # Pathway Details of the Summary / GSEA tables get a GSEA evidence section when
+  # the payload carries the GSEA Evidence fields (older payloads: never).
+  gsea_section_on <- function(k, p) k %in% c("summary", "gsea") &&
+    !identical(mummichog_gsea_evidence_state(p), "hidden")
+  # Can a row (or plot point) of table k open Pathway Details? When the contrast
+  # carries ORA evidence objects (as before) or, on Summary / GSEA, usable GSEA
+  # Evidence.
+  details_on <- function(k, p) !identical(mummichog_evidence_status(p), "absent") ||
+    (gsea_section_on(k, p) && identical(mummichog_gsea_evidence_state(p), "ok"))
   # Interactive-plot specs, rebuilt from the result tables (contrast-level; NULL
   # when the table cannot support the plot -> an availability message instead).
   plot_spec_r <- list(
@@ -11229,8 +11445,7 @@ wire_mummichog <- function(session, input, output, env, id_prefix,
       shiny::req(df)
       # Rows are clickable only when this contrast carries evidence objects and
       # the table has the Pathway name to match on; otherwise exactly as before.
-      selectable <- !identical(mummichog_evidence_status(p), "absent") &&
-        "Pathway" %in% names(df)
+      selectable <- details_on(k, p) && "Pathway" %in% names(df)
       render_mummichog_dt(df, pv_r[[k]](), id_mode = s$mode, id_cutoff = s$cutoff,
                           selection = if (selectable) "single" else "none")
     # Client-side (the tables hold < ~100 pathways): the browser's DataTables
@@ -11287,44 +11502,19 @@ wire_mummichog <- function(session, input, output, env, id_prefix,
     NULL
   })
 
-  ev_r <- list()
-  for (kind in names(table_fields)) local({
-    k <- kind
-    ev_ids <- list(dt = id(paste0(k, "_evidence_dt")),
-                   action = id(paste0(k, "_explorer_action")),
-                   download = paste0("download_", id_prefix, "_", k, "_evidence"))
-    # DT row index -> pathway NAME of the CURRENT table (bounds-checked; a click
-    # that deselects, or a table without evidence, clears the selection).
-    shiny::observeEvent(input[[id(paste0(k, "_dt_rows_selected"))]], {
-      r <- input[[id(paste0(k, "_dt_rows_selected"))]]
-      p <- parts_r(); df <- if (is.null(p)) NULL else p[[table_fields[[k]]]]
-      ok <- !is.null(df) && "Pathway" %in% names(df) &&
-        !identical(mummichog_evidence_status(p), "absent") &&
-        length(r) == 1L && !is.na(r) && r >= 1L && r <= nrow(df) && !is.na(df$Pathway[r])
-      sel_pw[[k]](if (ok) as.character(df$Pathway[r]) else NULL)
-    }, ignoreNULL = FALSE, ignoreInit = TRUE)
-
-    ev <- shiny::reactive({
-      pw <- sel_pw[[k]](); if (is.null(pw)) return(NULL)
-      mummichog_pathway_evidence(parts_r(), pw, sel())
-    })
-    ev_r[[k]] <<- ev
-
-    output[[id(paste0(k, "_details_ui"))]] <- shiny::renderUI({
-      e <- ev(); if (is.null(e)) return(NULL)
-      mummichog_details_ui(k, e, ev_ids, handoff = handoff_on)
-    })
-    # Keep this (light) output updating while its tab is hidden: after a contrast
-    # switch the rebuilt navset opens on its first tab, and a suspended output in
-    # a hidden tab would otherwise briefly re-show the previous contrast's
-    # details (Shiny re-applies the last value to the rebuilt element).
-    shiny::outputOptions(output, id(paste0(k, "_details_ui")), suspendWhenHidden = FALSE)
+  # One evidence section below a table: its DT, row selection, Explorer hand-off
+  # and Excel download. `tag` "" = the ORA evidence (the original output ids),
+  # "gsea_" = the GSEA evidence. Returns the section's output ids.
+  wire_evidence_section <- function(k, tag, ev, suffix) {
+    ev_ids <- list(dt = id(paste0(k, "_", tag, "evidence_dt")),
+                   action = id(paste0(k, "_", tag, "explorer_action")),
+                   download = paste0("download_", id_prefix, "_", k, "_", tag, "evidence"))
     output[[ev_ids$dt]] <- DT::renderDT({
       e <- ev(); shiny::req(e, identical(e$status, "ok"))
       render_mummichog_evidence_dt(e$display)
     }, server = FALSE)
 
-    # Evidence-row selection of THIS tab, reset whenever the evidence changes
+    # Evidence-row selection of THIS section, reset whenever the evidence changes
     # (another pathway, a deselect, a contrast switch): the previous table's
     # last `rows_selected` value lingers in the input until the new table
     # reports, and must never be applied to the new pathway's rows.
@@ -11340,8 +11530,8 @@ wire_mummichog <- function(session, input, output, env, id_prefix,
     wire_explorer_handoff(
       session, input, output,
       action_id      = ev_ids$action,
-      open_single_id = id(paste0(k, "_open_single_btn")),
-      open_multi_id  = id(paste0(k, "_open_multi_btn")),
+      open_single_id = id(paste0(k, "_", tag, "open_single_btn")),
+      open_multi_id  = id(paste0(k, "_", tag, "open_multi_btn")),
       selected_ids   = selected_features,
       id_universe    = id_universe,
       has_table      = function() { e <- ev(); !is.null(e) && identical(e$status, "ok") },
@@ -11358,12 +11548,65 @@ wire_mummichog <- function(session, input, output, env, id_prefix,
       filename = function() {
         e <- ev()
         mummichog_evidence_filename(sel(), if (is.null(e)) NA else e$pathway_id,
-                                    if (is.null(e)) NULL else e$pathway)
+                                    if (is.null(e)) NULL else e$pathway, suffix = suffix)
       },
       content = function(file) {
         e <- ev(); shiny::req(e, identical(e$status, "ok"))
         writexl::write_xlsx(list(Evidence = e$data, `Pathway summary` = e$sheet), path = file)
       })
+    ev_ids
+  }
+
+  ev_r <- list(); ev_gsea_r <- list()
+  for (kind in names(table_fields)) local({
+    k <- kind
+    # DT row index -> pathway NAME of the CURRENT table (bounds-checked; a click
+    # that deselects, or a table without evidence, clears the selection).
+    shiny::observeEvent(input[[id(paste0(k, "_dt_rows_selected"))]], {
+      r <- input[[id(paste0(k, "_dt_rows_selected"))]]
+      p <- parts_r(); df <- if (is.null(p)) NULL else p[[table_fields[[k]]]]
+      ok <- !is.null(df) && "Pathway" %in% names(df) && details_on(k, p) &&
+        length(r) == 1L && !is.na(r) && r >= 1L && r <= nrow(df) && !is.na(df$Pathway[r])
+      sel_pw[[k]](if (ok) as.character(df$Pathway[r]) else NULL)
+    }, ignoreNULL = FALSE, ignoreInit = TRUE)
+
+    # ORA evidence (every table)
+    ev <- shiny::reactive({
+      pw <- sel_pw[[k]](); if (is.null(pw)) return(NULL)
+      mummichog_pathway_evidence(parts_r(), pw, sel())
+    })
+    ev_r[[k]] <<- ev
+    ora_ids <- wire_evidence_section(k, "", ev, "evidence")
+
+    # GSEA evidence (Summary and GSEA tables): NULL when the contrast has no
+    # usable GSEA Evidence (the section then shows a one-line note).
+    ev_gsea <- NULL; gsea_ids <- NULL
+    if (k %in% c("summary", "gsea")) {
+      ev_gsea <- shiny::reactive({
+        pw <- sel_pw[[k]](); p <- parts_r()
+        if (is.null(pw) || !identical(mummichog_gsea_evidence_state(p), "ok")) return(NULL)
+        mummichog_pathway_evidence(gsea_view_r(), pw, sel(),
+                                   visible = .MUMMICHOG_GSEA_EV_VISIBLE,
+                                   ec_skip = .MUMMICHOG_GSEA_EV_EC_SKIP)
+      })
+      ev_gsea_r[[k]] <<- ev_gsea
+      gsea_ids <- wire_evidence_section(k, "gsea_", ev_gsea, "gsea_evidence")
+    }
+
+    output[[id(paste0(k, "_details_ui"))]] <- shiny::renderUI({
+      pw <- sel_pw[[k]](); if (is.null(pw)) return(NULL)
+      e <- ev(); p <- parts_r()
+      gs <- if (!is.null(ev_gsea) && gsea_section_on(k, p))
+        list(ev = ev_gsea(), ids = gsea_ids,
+             note = if (identical(mummichog_gsea_evidence_state(p), "not_built"))
+               p$gsea_evidence_note else NA_character_)
+      mummichog_details_ui(k, e, ora_ids, handoff = handoff_on, gsea = gs)
+    })
+    # Keep this (light) output updating while its tab is hidden: after a contrast
+    # switch the rebuilt navset opens on its first tab, and a suspended output in
+    # a hidden tab would otherwise briefly re-show the previous contrast's
+    # details (Shiny re-applies the last value to the rebuilt element).
+    shiny::outputOptions(output, id(paste0(k, "_details_ui")), suspendWhenHidden = FALSE)
   })
 
   # ---- interactive plots: render, click -> selection, selection -> outline ----
@@ -11401,7 +11644,7 @@ wire_mummichog <- function(session, input, output, env, id_prefix,
       if (is.null(spec) || is.null(df) || !(pw %in% spec$data$pathway)) return()
       # same rule as a table click: no evidence objects (older payload) -> no
       # Pathway Details, so a plot click selects nothing either
-      if (identical(mummichog_evidence_status(p), "absent")) return()
+      if (!details_on(k, p)) return()
       new <- if (identical(sel_pw[[k]](), pw)) NULL else pw              # repeat click = toggle off
       sel_pw[[k]](new)
       row <- if (is.null(new)) NULL else match(new, as.character(df$Pathway))
@@ -11435,5 +11678,6 @@ wire_mummichog <- function(session, input, output, env, id_prefix,
        parts = function() parts_r(),
        plot_spec = function(kind) plot_spec_r[[kind]](),
        pathway  = function(kind) sel_pw[[kind]](),
-       evidence = function(kind) ev_r[[kind]]())
+       evidence = function(kind) ev_r[[kind]](),
+       gsea_evidence = function(kind) if (is.null(ev_gsea_r[[kind]])) NULL else ev_gsea_r[[kind]]())
 }
