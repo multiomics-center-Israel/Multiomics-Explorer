@@ -75,12 +75,15 @@ check("[ui] no PCA note unless given",
              fixed = TRUE))
 
 # ---- batch_correction_label: from payload metadata ----
-check("[label] method and one batch column",
-      identical(batch_correction_label(env_full), "Correction method: limma; batch column: Batch"))
+check("[label] one batch column, then method",
+      identical(batch_correction_label(env_full), "Batch column: Batch; correction method: limma"))
 env_two <- make_env(list(method = "combat", batch_cols = c("Batch", "Lane")))
-check("[label] several batch columns",
+check("[label] several batch columns, then method",
       identical(batch_correction_label(env_two),
-                "Correction method: combat; batch columns: Batch, Lane"))
+                "Batch columns: Batch, Lane; correction method: combat"))
+check("[label] method only -> starts with a capital",
+      identical(batch_correction_label(make_env(list(method = "limma"))),
+                "Correction method: limma"))
 check("[label] nothing recorded -> NULL",
       is.null(batch_correction_label(env_none)) && is.null(batch_correction_label(env_null)))
 

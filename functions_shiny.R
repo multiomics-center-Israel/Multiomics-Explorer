@@ -806,8 +806,9 @@ batch_corrected_tabs_ui <- function(uncorrected, corrected, available, note = NU
 }
 
 # One line naming the batch correction that ran, from the payload's
-# batch_qc$method and batch_qc$batch_cols, e.g.
-# "Correction method: limma; batch column: Batch". NULL when neither is recorded.
+# batch_qc$batch_cols and batch_qc$method, e.g.
+# "Batch column: Batch; correction method: limma". The line starts with a
+# capital letter whichever part is recorded. NULL when neither is recorded.
 batch_correction_label <- function(env) {
   bq <- env_get_optional(env, "batch_qc")
   if (!is.list(bq)) return(NULL)
@@ -817,12 +818,13 @@ batch_correction_label <- function(env) {
   cols <- bq$batch_cols
   cols <- if (is.character(cols)) cols[!is.na(cols) & nzchar(cols)] else character(0)
   parts <- c(
-    if (!is.null(method)) paste0("Correction method: ", method),
     if (length(cols) > 0) paste0(if (length(cols) > 1) "batch columns: " else "batch column: ",
-                                 paste(cols, collapse = ", "))
+                                 paste(cols, collapse = ", ")),
+    if (!is.null(method)) paste0("correction method: ", method)
   )
   if (length(parts) == 0) return(NULL)
-  paste(parts, collapse = "; ")
+  label <- paste(parts, collapse = "; ")
+  paste0(toupper(substring(label, 1, 1)), substring(label, 2))
 }
 
 # 2D PCA panels (PC1 vs PC2, PC1 vs PC3) of the Data structure sub-tab, for
