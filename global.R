@@ -190,7 +190,7 @@ PAYLOAD_FILES <- c(
   rnaseq       = "data/shiny_payload_rnaseq.rds",
   proteomics   = "data/shiny_payload_proteomics.rds",
   metabolomics = "data/shiny_payload_metabolomics.rds",
-  lipidomics   = "data/shiny_payload_lipidomics.rds",   # tab is still a placeholder; not loaded
+  lipidomics   = "data/shiny_payload_lipidomics.rds",
   multiomics   = "data/shiny_payload_multiomics.rds"    # part of the contract; not loaded yet
 )
 
@@ -291,6 +291,27 @@ message("Metabolomics Mummichog tab: ", if (SHOW_MUMMICHOG)
   paste0("shown (", length(mummichog_valid_contrasts(metabolomics_env)), " contrast(s))")
   else "hidden")
 
+
+# ---------- tab panel 7 - Lipidomics ----------
+
+rds_path_lipidomics <- PAYLOAD_FILES[["lipidomics"]]
+lipidomics_env <- new.env(parent = emptyenv())
+
+# Problems that keep the Lipidomics tab from showing results (ui.R shows them
+# instead of the tab's content; server.R then wires nothing). Reading,
+# validation and loading are guarded (load_lipid_payload()), so a corrupt or
+# malformed file cannot stop the app or the other omics tabs.
+LIPID_PAYLOAD_PROBLEMS <- character(0)
+if (file.exists(rds_path_lipidomics)) {
+  LIPID_PAYLOAD_PROBLEMS <- load_lipid_payload(rds_path_lipidomics, lipidomics_env)
+  # No QC filtering here, unlike Metabolomics: the lipidomics payload holds the
+  # analysed samples only. The all-samples QC view (pools included) is the
+  # separate payload key qc_all_samples, flagged by the pipeline.
+  if (length(LIPID_PAYLOAD_PROBLEMS) > 0) {
+    warning("Lipidomics payload not usable; the Lipidomics tab shows why: ",
+            paste(LIPID_PAYLOAD_PROBLEMS, collapse = " | "), call. = FALSE)
+  }
+}
 
 # ---------- tab panel 8 - MultiOmics ----------
 

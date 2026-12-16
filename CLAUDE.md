@@ -92,6 +92,10 @@ development principles that every change must respect are in §8–§12.
    `data/shiny_payload_<rnaseq|proteomics|metabolomics|lipidomics|multiomics>.rds`.
    Each existing RNA-seq / Proteomics / Metabolomics payload is loaded with
    `list2env(readRDS(...))` into `rnaseq_env`, `proteomics_env` or `metabolomics_env`.
+   The Lipidomics payload goes through `load_lipid_payload()` into `lipidomics_env`:
+   reading, validation (`validate_lipid_payload()`) and loading are guarded, and any
+   problem is kept in `LIPID_PAYLOAD_PROBLEMS`, shown in the tab instead of results,
+   so a bad file never stops the app or another tab.
 4. `apply_sample_meta_aes(env)` resolves the sample-ID column and the experimental
    design aesthetics (`env$color`, `env$shape`, `env$group`) from `sample_meta`.
 5. Metabolomics only: samples whose names contain "QC" are removed from the
@@ -144,7 +148,9 @@ Availability checks: `hc_data_available_env()`, `partition_data_available_env()`
 
 ### 5.4 Legitimate differences between omics types
 Passed as arguments — never hard-coded inside shared functions:
-- DE backend: RNA-seq uses `DESeq2`; Proteomics and Metabolomics use `limma`.
+- DE backend: RNA-seq uses `DESeq2`; Proteomics and Metabolomics use `limma`;
+  Lipidomics uses `"pipeline"` (the pipeline's `de_stats` columns and its
+  `pass.<contrast>` calls; `de_model` is not used).
 - Feature-ID column in `de_stats`: `FeatureID` (RNA-seq), `Protein` (Proteomics),
   `feature_id` (Metabolomics); Proteomics statistics may carry an extra `imputs.`
   segment in column names (`linearFC.imputs.<contrast>`).
@@ -158,7 +164,12 @@ Passed as arguments — never hard-coded inside shared functions:
   `enrichment` component.
 - MultiOmics: gene↔protein view (paired plots, combined tables, gene–protein
   correlation) driven by `data/Matching_genes_proteins.txt`; under development.
-- Lipidomics: placeholder tab only (no loader, no analyses).
+- Lipidomics: V1, under development. Reuses the Metabolomics layout (no Enrichment
+  or Mummichog) plus "Lipid Class Analysis" and "Lipid Nomenclature Guide" sub-tabs;
+  no QC filter (the payload holds the analysed samples; `qc_all_samples` is the
+  all-samples QC view, in its own environment, used by the Data structure sub-tab
+  only). Version policy: payload major version 2 (`LIPID_PAYLOAD_MAJOR`), any minor;
+  keys added within 2.x are optional.
 
 ### 5.6 Authentication (behavior only)
 On the team's Shiny Server an Appstream cookie check runs in `server()` before
@@ -412,6 +423,27 @@ These are intentional. Do not change them without approval.
   in the payload are never read. Table row order comes from the pipeline. ORA uses the
   Holm-adjusted p-value (FWER — never label it FDR); GSEA uses FDR.
 
+**Lipidomics** (contract: the pipeline's SHINY_PAYLOAD_HANDOFF.md, section 9)
+- Significance shown is the pipeline's (`pass.<contrast> == 1`, direction by the sign
+  of `linearFC`, as `lipid_de_direction()`); the app never derives it from
+  `padj_cutoff`. User-moved Explorer cutoffs are exploratory; at the defaults the
+  highlight equals the pipeline's calls. Tables and downloads keep the reported
+  p-values; only the volcano draws p = 0 at the top of its axis.
+- The MA plot draws `AveExpr` as stored, on a linear axis, only when
+  `lipid_ma_axis()` accepts the payload's metadata (`ave_expr_is_log2`, `de_method`,
+  transform, `fold_change_from`); otherwise it says why it is not drawn.
+- Labels come from `lipid_intensity_label()` (never "normalized" unless a
+  normalization is recorded); the shared "counts" label helpers are not used.
+- Matrix downloads of the working matrix are rebuilt from `expr_long`
+  (`lipid_long_to_matrix()`): NA kept, no display fill, `expr_norm` row and
+  `sample_meta` column order; a missing or duplicated record is an error.
+- The class figures are the HTML report's stored ggplot objects, rendered as stored
+  (unlike Mummichog). A contrast without its own figure shows a message, never
+  another selection's figure. Class tables tint `fdr < lipid_class$fdr_cutoff`.
+- Trust boundary: the payload is trusted pipeline output. The guide, glossary note
+  and section notes are the pipeline's static HTML (`shiny::HTML()`); data strings
+  (class tokens, IDs) appear only in escaped tables or plain text.
+
 **Missing data and performance**
 - Sub-tabs guard their inputs with availability checks; strict `prepare_*()` helpers
   may `stop()` and are called only behind those checks.
@@ -536,7 +568,8 @@ clear, useful and generic (no researcher-specific or dataset-specific details).
 
 ## 18. Known limitations
 
-- Lipidomics is a placeholder; MultiOmics is gene↔protein only and under development.
+- Lipidomics is V1 and under development; MultiOmics is gene↔protein only and under
+  development.
 - Multi-feature Explorers: 100 features maximum, 20 per page.
 - The paste-list parser splits on spaces and commas, so feature IDs containing them
   must be added through the search box.

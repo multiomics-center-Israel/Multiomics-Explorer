@@ -493,8 +493,10 @@ build_norm_boxplot_controls <- function(expr_long, color_var, shape_var = NULL,
   )
 }
 
-# Build a static ggplot boxplot from long-format expression data
-build_norm_boxplot_static <- function(expr_long, map_var) {
+# Build a static ggplot boxplot from long-format expression data.
+# `y_label`: optional y-axis title; the default keeps the existing label.
+build_norm_boxplot_static <- function(expr_long, map_var,
+                                      y_label = "log2 (normalized intensity)") {
   stopifnot(all(c("SampleID", "value") %in% colnames(expr_long)))
   stopifnot(map_var %in% colnames(expr_long))
 
@@ -512,7 +514,7 @@ build_norm_boxplot_static <- function(expr_long, map_var) {
     ggplot2::geom_boxplot(outlier.size = 0.5) +
     ggplot2::labs(
       x      = "Sample",
-      y      = "log2 (normalized intensity)",
+      y      = y_label,
       colour = map_var
     ) +
     ggplot2::theme_bw(base_size = 13) +
@@ -904,8 +906,35 @@ get_contrast_vec_from_env <- function(env, chosen_name) {
 }
 
 # ---- Get DE results by backend (DESeq2 or limma)
-get_de_results_from_env <- function(env, chosen_contrast, backend = c("deseq2", "limma")) {
+get_de_results_from_env <- function(env, chosen_contrast, backend = c("deseq2", "limma", "pipeline")) {
   backend <- match.arg(backend)
+
+  # "pipeline": the pipeline's own statistics and significance calls, read from
+  # de_stats (log2FC.<c>, AveExpr.<c>, pvalue.<c>, padj.<c>, pass.<c>); nothing
+  # is refit. Used by Lipidomics, whose de_model is not a per-contrast fit.
+  if (backend == "pipeline") {
+    ds <- env_get_optional(env, "de_stats")
+    shiny::validate(shiny::need(is.data.frame(ds), "de_stats not available."))
+    cols <- paste0(c("log2FC.", "AveExpr.", "pvalue.", "padj.", "pass."), chosen_contrast)
+    shiny::validate(
+      shiny::need("feature_id" %in% names(ds), "de_stats has no feature_id column."),
+      shiny::need(all(cols %in% names(ds)),
+                  paste0("de_stats has no pipeline columns for contrast '", chosen_contrast, "'."))
+    )
+    pass <- ds[[cols[5]]]
+    return(data.frame(
+      log2FoldChange = as.numeric(ds[[cols[1]]]),
+      # AveExpr as stored, not 2^AveExpr: for limma it is the mean of
+      # log2(x + pseudocount), whose antilog is a geometric mean and not a mean
+      # intensity. Whether it may be drawn at all is lipid_ma_axis()'s call.
+      baseMean       = as.numeric(ds[[cols[2]]]),
+      pvalue         = as.numeric(ds[[cols[3]]]),
+      padj           = as.numeric(ds[[cols[4]]]),
+      pipeline_pass  = !is.na(pass) & pass == 1,
+      row.names      = as.character(ds$feature_id),
+      check.names    = FALSE
+    ))
+  }
   
   if (backend == "deseq2") {
     shiny::validate(
@@ -995,30 +1024,47 @@ get_de_results_from_env <- function(env, chosen_contrast, backend = c("deseq2", 
 }
 
 # ---- Build volcano dataframe
+# A `pipeline_pass` column (only the "pipeline" backend produces one) is the
+# pipeline's own call and replaces the cutoff rule; other backends are unchanged.
+#
+# With `pipeline_pass`, a p-value of exactly 0 (an underflow the tests report)
+# would give -log10(p) = Inf, which plotly drops. Such points are drawn at the
+# top of the axis instead (the largest finite value, or -log10 of the smallest
+# normal double when no p-value is above 0) and flagged in `p_zero` for the
+# hover. Only the plotted coordinate changes; `pvalue` stays as reported.
 make_volcano_df <- function(res, log_fc_cutoff, padj_cutoff) {
-  tibble::as_tibble(res, rownames = "gene") |>
+  has_pass <- "pipeline_pass" %in% names(res)
+  df <- tibble::as_tibble(res, rownames = "gene") |>
     dplyr::filter(!is.na(pvalue)) |>
     dplyr::mutate(
       neglog10 = -log10(pvalue),
       highFC   = abs(log2FoldChange) > log_fc_cutoff,
       lowPADJ  = !is.na(padj) & padj <= padj_cutoff,
-      signif   = highFC & lowPADJ,
+      signif   = if (has_pass) pipeline_pass else highFC & lowPADJ,
       sig_lab  = ifelse(signif, "Significant", "Not significant")
     )
+  if (has_pass) {
+    df$p_zero <- df$pvalue == 0
+    finite <- is.finite(df$neglog10)
+    top <- if (any(finite)) max(df$neglog10[finite]) else -log10(.Machine$double.xmin)
+    df$neglog10[df$p_zero] <- top
+  }
+  df
 }
 
 # ---- Build MA dataframe
 make_ma_df <- function(res, padj_cutoff) {
+  has_pass <- "pipeline_pass" %in% names(res)
   tibble::as_tibble(res, rownames = "gene") |>
     dplyr::filter(!is.na(baseMean), !is.na(log2FoldChange)) |>
     dplyr::mutate(
-      sig_lab = ifelse(!is.na(padj) & padj <= padj_cutoff,
+      sig_lab = ifelse(if (has_pass) pipeline_pass else (!is.na(padj) & padj <= padj_cutoff),
                        "Significant", "Not significant")
     )
 }
 
 # ---- Volcano df from env
-make_volcano_df_from_env <- function(env, chosen_contrast, backend = c("deseq2", "limma")) {
+make_volcano_df_from_env <- function(env, chosen_contrast, backend = c("deseq2", "limma", "pipeline")) {
   backend <- match.arg(backend)
   
   shiny::validate(
@@ -1035,17 +1081,24 @@ make_volcano_df_from_env <- function(env, chosen_contrast, backend = c("deseq2",
   )
   
   shiny::validate(shiny::need(nrow(df) > 0, "No rows to plot."))
-  df |> dplyr::select(gene, log2FoldChange, neglog10, sig_lab)
+  df |> dplyr::select(gene, log2FoldChange, neglog10, sig_lab, dplyr::any_of("p_zero"))
 }
 
 # ---- MA df from env
-make_ma_df_from_env <- function(env, chosen_contrast, backend = c("deseq2", "limma")) {
+make_ma_df_from_env <- function(env, chosen_contrast, backend = c("deseq2", "limma", "pipeline")) {
   backend <- match.arg(backend)
   
   shiny::validate(
     shiny::need(exists("padj_cutoff", envir = env, inherits = FALSE), "padj_cutoff not available.")
   )
   
+  # "pipeline": AveExpr is drawn only when the payload's metadata says what it
+  # is (lipid_ma_axis(), Lipidomics section).
+  if (backend == "pipeline") {
+    axis <- lipid_ma_axis(env)
+    shiny::validate(shiny::need(isTRUE(axis$valid), axis$reason))
+  }
+
   res <- get_de_results_from_env(env, chosen_contrast, backend = backend)
   
   df <- make_ma_df(
@@ -1058,9 +1111,13 @@ make_ma_df_from_env <- function(env, chosen_contrast, backend = c("deseq2", "lim
 }
 
 # ---- Volcano plotly from env
-plot_volcano_plotly_from_env <- function(env, chosen_contrast, backend = c("deseq2", "limma"), source_id = "de_volcano") {
+plot_volcano_plotly_from_env <- function(env, chosen_contrast, backend = c("deseq2", "limma", "pipeline"), source_id = "de_volcano") {
   backend <- match.arg(backend)
   df <- make_volcano_df_from_env(env, chosen_contrast, backend = backend)
+  # Hover label; p-values reported as 0 (pipeline backend) say so.
+  hover_txt <- if ("p_zero" %in% names(df)) {
+    ifelse(df$p_zero, paste0(df$gene, " (p = 0 as reported; drawn at the top of the axis)"), df$gene)
+  } else df$gene
   
   plotly::plot_ly(
     data   = df,
@@ -1069,7 +1126,7 @@ plot_volcano_plotly_from_env <- function(env, chosen_contrast, backend = c("dese
     type   = "scattergl",
     mode   = "markers",
     key    = ~gene,
-    text   = ~gene,
+    text   = hover_txt,
     color  = ~sig_lab,
     colors = c("Not significant" = "black", "Significant" = "red"),
     source = source_id,
@@ -1094,7 +1151,12 @@ plot_volcano_plotly_from_env <- function(env, chosen_contrast, backend = c("dese
 }
 
 # ---- MA plotly from env
-plot_ma_plotly_from_env <- function(env, chosen_contrast, backend = c("deseq2", "limma"), source_id = "de_ma") {
+# `x_title`, `x_type` ("log" or "linear") and `x_hover` (hover name of x):
+# optional; the defaults keep the existing axis. Lipidomics draws AveExpr, a
+# log2 value, on a linear axis.
+plot_ma_plotly_from_env <- function(env, chosen_contrast, backend = c("deseq2", "limma", "pipeline"), source_id = "de_ma",
+                                    x_title = "mean of normalized counts (log10)",
+                                    x_type = "log", x_hover = "baseMean") {
   backend <- match.arg(backend)
   df <- make_ma_df_from_env(env, chosen_contrast, backend = backend)
   
@@ -1116,7 +1178,7 @@ plot_ma_plotly_from_env <- function(env, chosen_contrast, backend = c("deseq2", 
     unselected = list(marker = list(opacity = 0.9)),
     hovertemplate = paste(
       "<b>%{text}</b><br>",
-      "baseMean: %{x}<br>",
+      paste0(x_hover, ": %{x}<br>"),
       "log2FC: %{y}<extra></extra>"
     )
   ) %>%
@@ -1124,7 +1186,7 @@ plot_ma_plotly_from_env <- function(env, chosen_contrast, backend = c("deseq2", 
     plotly::event_register("plotly_selected") %>%
     plotly::layout(
       clickmode = "event",
-      xaxis = list(title = "mean of normalized counts (log10)", type = "log"),
+      xaxis = list(title = x_title, type = x_type),
       yaxis = list(title = "log fold change")
     )
 }
@@ -1265,8 +1327,9 @@ wire_stats_results <- function(output,
     })
   }
   
-  # Download: DE matrix
-  output[[dl_de_mat_btn_id]] <- shiny::downloadHandler(
+  # Download: DE matrix. dl_de_mat_btn_id = NULL skips it (Lipidomics writes
+  # its per-contrast matrices itself).
+  if (!is.null(dl_de_mat_btn_id)) output[[dl_de_mat_btn_id]] <- shiny::downloadHandler(
     filename = function() {
       paste0(id_prefix, "_matrix_", file_label_de, ".txt")
     },
@@ -2585,7 +2648,14 @@ render_de_stats_dt <- function(df,
                                searching   = FALSE,
                                ordering    = FALSE,
                                selection   = "multiple",
-                               colour_rows = TRUE) {
+                               colour_rows = TRUE,
+                               # pipeline_default = TRUE (Lipidomics): while
+                               # the cutoffs are at their defaults, rows are
+                               # coloured by the table's `pipeline_call`
+                               # column (the pipeline's own calls) instead of
+                               # the cutoff rule. Off by default.
+                               pipeline_default = FALSE,
+                               sig_mode_default = "padj") {
 
   sig_mode <- match.arg(sig_mode)
 
@@ -2607,12 +2677,27 @@ render_de_stats_dt <- function(df,
       "none"
     )
   )
+
+  # At the run's own rule the highlight must equal the pipeline's calls, which
+  # the cutoff rule above (rounded linearFC, `<` on the chosen p) cannot
+  # guarantee; moved cutoffs are exploratory and use the rule above.
+  if (isTRUE(pipeline_default) && "pipeline_call" %in% names(df) &&
+      identical(sig_mode, sig_mode_default) &&
+      isTRUE(all.equal(sig_thr, as.numeric(sig_default))) &&
+      isTRUE(all.equal(fc_thr, as.numeric(fc_default)))) {
+    color_flag <- unname(c(Up = "up", Down = "down", NS = "none",
+                           `Not tested` = "none")[as.character(df$pipeline_call)])
+    color_flag[is.na(color_flag)] <- "none"
+  }
   
   df_display <- df
   df_display$linearFC <- format_scientific_threshold(df$linearFC)
   df_display$pvalue   <- format_scientific_threshold(df$pvalue)
   df_display$padj     <- format_scientific_threshold(df$padj)
   
+  if ("pipeline_call" %in% names(df_display)) {
+    names(df_display)[names(df_display) == "pipeline_call"] <- "Pipeline call"
+  }
   df_display$color_flag <- color_flag
   n_cols <- ncol(df_display)
   
@@ -3206,7 +3291,13 @@ wire_multi_gene_explorer <- function(session, input, output, env,
                                      # and the table renders plain text.
                                      single_tab_label     = NULL,
                                      tabs_id              = NULL,
-                                     single_selectize_id  = NULL) {
+                                     single_selectize_id  = NULL,
+                                     # Default significance mode of the DE
+                                     # table cutoffs, and (Lipidomics) colour
+                                     # rows by the pipeline's call at the
+                                     # default cutoffs; see render_de_stats_dt().
+                                     sig_mode0            = "padj",
+                                     pipeline_calls       = FALSE) {
   # ============================================================
   # Internal organization
   # ------------------------------------------------------------
@@ -4041,7 +4132,8 @@ wire_multi_gene_explorer <- function(session, input, output, env,
       id_sig_cutoff = id_de_padj_cut,
       id_fc_cutoff  = id_de_fc_cut,
       sig0          = padj0,
-      fc0           = fc0
+      fc0           = fc0,
+      sig_mode0     = sig_mode0
     )
   })
 
@@ -4148,7 +4240,9 @@ wire_multi_gene_explorer <- function(session, input, output, env,
       fc_thr      = input[[id_de_fc_cut]],
       sig_default = padj0_default,
       fc_default  = fc0_default,
-      sig_mode    = if (!is.null(input[[id_de_sig_mode]])) input[[id_de_sig_mode]] else "padj"
+      sig_mode    = if (!is.null(input[[id_de_sig_mode]])) input[[id_de_sig_mode]] else sig_mode0,
+      pipeline_default = pipeline_calls,
+      sig_mode_default = sig_mode0
     )
   })
 
@@ -5938,7 +6032,14 @@ prot_get_effects_from_env <- function(env) {
 # Supports two ID columns: "Protein" (proteomics) or "feature_id" (metabolomics).
 # Supports two stat-column patterns:
 #   linearFC.imputs.<contrast> (proteomics)  and  linearFC.<contrast> (metabolomics).
-get_protein_de_stats_for_table <- function(stats_df, contrasts_data, protein_id) {
+# with_pipeline_call = TRUE adds a `pipeline_call` column from the payload's
+# pass.<contrast> flag when it exists (Lipidomics): "Not tested" when the
+# contrast has no p-value for the lipid, otherwise the pipeline's
+# lipid_de_direction() rule, "Up" / "Down" by the sign of linearFC when
+# pass == 1, else "NS". linearFC is rounded but its magnitude is >= 1, so the
+# rounding never changes its sign.
+get_protein_de_stats_for_table <- function(stats_df, contrasts_data, protein_id,
+                                           with_pipeline_call = FALSE) {
   if (is.null(stats_df) || is.null(contrasts_data)) return(NULL)
   if (!"Contrast_name" %in% colnames(contrasts_data)) return(NULL)
 
@@ -5979,6 +6080,18 @@ get_protein_de_stats_for_table <- function(stats_df, contrasts_data, protein_id)
       padj     = as.numeric(row[[col_padj]]),
       stringsAsFactors = FALSE
     )
+
+    col_pass <- paste0("pass.", cname)
+    if (isTRUE(with_pipeline_call) && col_pass %in% colnames(row)) {
+      pass <- as.numeric(row[[col_pass]])[1]
+      fc   <- out_list[[cname]]$linearFC[1]
+      flagged <- !is.na(pass) && pass == 1 && !is.na(fc)
+      out_list[[cname]]$pipeline_call <-
+        if (is.na(out_list[[cname]]$pvalue[1])) "Not tested"
+        else if (flagged && fc > 0) "Up"
+        else if (flagged && fc < 0) "Down"
+        else "NS"
+    }
   }
 
   if (length(out_list) == 0) return(NULL)
@@ -6013,7 +6126,17 @@ wire_protein_explorer <- function(session, input, output, env, tabs_id = "prot_t
                                   # Used by Metabolomics to lock the data
                                   # path to the normalized matrix without
                                   # rendering a dropdown.
-                                  fixed_scale = NULL) {
+                                  fixed_scale = NULL,
+                                  # Default significance mode of the DE
+                                  # table cutoffs ("padj" or "pvalue").
+                                  sig_mode0 = "padj",
+                                  # TRUE (Lipidomics): the DE table shows the
+                                  # pipeline's call per contrast and, at the
+                                  # default cutoffs, colours rows by it.
+                                  pipeline_calls = FALSE,
+                                  # Optional y-axis title of the expression
+                                  # plot; NULL keeps the existing labels.
+                                  ylab = NULL) {
 
   # Derive all input/output IDs from the prefix
   id_protein        <- paste0(id_prefix, "_protein")
@@ -6165,7 +6288,9 @@ wire_protein_explorer <- function(session, input, output, env, tabs_id = "prot_t
     df <- prot_data()
 
     scale_now <- if (!is.null(fixed_scale)) fixed_scale else input[[id_scale]]
-    ylab <- if (identical(scale_now, "imp1")) {
+    ylab_now <- if (!is.null(ylab)) {
+      ylab
+    } else if (identical(scale_now, "imp1")) {
       "Log2 protein intensity (imputed)"
     } else {
       "Log2 protein intensity (raw)"
@@ -6175,7 +6300,7 @@ wire_protein_explorer <- function(session, input, output, env, tabs_id = "prot_t
       df            = df,
       color_by      = shiny::req(input[[id_color_by]]),
       scale_sel     = "log2",
-      ylab_log2     = ylab,
+      ylab_log2     = ylab_now,
       theme_variant = "gene"
     )
   })
@@ -6228,7 +6353,8 @@ wire_protein_explorer <- function(session, input, output, env, tabs_id = "prot_t
       id_sig_cutoff = id_padj_cutoff,
       id_fc_cutoff  = id_fc_cutoff,
       sig0          = padj0,
-      fc0           = fc0
+      fc0           = fc0,
+      sig_mode0     = sig_mode0
     )
   })
 
@@ -6243,7 +6369,8 @@ wire_protein_explorer <- function(session, input, output, env, tabs_id = "prot_t
     get_protein_de_stats_for_table(
       stats_df       = get("de_stats",  envir = env, inherits = FALSE),
       contrasts_data = get("contrasts", envir = env, inherits = FALSE),
-      protein_id     = pid
+      protein_id     = pid,
+      with_pipeline_call = pipeline_calls
     )
   })
 
@@ -6260,7 +6387,9 @@ wire_protein_explorer <- function(session, input, output, env, tabs_id = "prot_t
       fc_thr      = input[[id_fc_cutoff]],
       sig_default = padj0,
       fc_default  = fc0,
-      sig_mode    = if (!is.null(input[[id_sig_mode]])) input[[id_sig_mode]] else "padj"
+      sig_mode    = if (!is.null(input[[id_sig_mode]])) input[[id_sig_mode]] else sig_mode0,
+      pipeline_default = pipeline_calls,
+      sig_mode_default = sig_mode0
     )
   })
 
@@ -11797,4 +11926,1176 @@ wire_mummichog <- function(session, input, output, env, id_prefix,
        pathway  = function(kind) sel_pw[[kind]](),
        evidence = function(kind) ev_r[[kind]](),
        gsea_evidence = function(kind) if (is.null(ev_gsea_r[[kind]])) NULL else ev_gsea_r[[kind]]())
+}
+
+
+# ── Lipidomics ─────────────────────────────────────────────────────────────────
+# Helpers of the Lipidomics tab. They read the pipeline's payload
+# (SHINY_PAYLOAD_HANDOFF.md, section 9) and compute nothing statistical: the
+# significance calls, class statistics, figures, guide and glossary are the
+# pipeline's. The only computations are display ones (a PCA-free distance
+# heatmap of the display matrix, and reshaping expr_long into matrices).
+#
+# Trust boundary: the payload RDS is trusted pipeline output, as for every
+# omics (readRDS() restores arbitrary R objects, and stored plot objects are
+# rendered as they are). The guide, glossary note and section notes are static
+# HTML written by the pipeline's code and are rendered with shiny::HTML(), as
+# the contract says. Strings that come from the data (class tokens, lipid IDs)
+# are only shown in escaped tables or as plain text.
+
+.lipid_or <- function(a, b) if (is.null(a)) b else a
+
+.lipid_str1 <- function(x) is.character(x) && length(x) == 1L && !is.na(x) && nzchar(x)
+
+# TRUE for a vector of unique, non-empty, non-missing IDs.
+.lipid_ids_ok <- function(x) {
+  is.character(x) && length(x) > 0L && !anyNA(x) && all(nzchar(x)) && !anyDuplicated(x)
+}
+
+# ---- Loading and validation --------------------------------------------------
+
+#' Major payload version the Lipidomics tab reads
+#'
+#' Any 2.x payload is accepted; keys added within 2.x are optional.
+LIPID_PAYLOAD_MAJOR <- "2"
+
+# Problem with an expression matrix of the payload, or NULL.
+.lipid_matrix_problem <- function(m, name, sample_ids) {
+  if (!is.matrix(m) || !is.numeric(m)) return(paste(name, "must be a numeric matrix."))
+  if (nrow(m) == 0L || ncol(m) == 0L) return(paste(name, "has no lipids or no samples."))
+  if (!.lipid_ids_ok(rownames(m))) {
+    return(paste(name, "needs unique, non-empty lipid IDs as row names."))
+  }
+  if (!.lipid_ids_ok(colnames(m))) {
+    return(paste(name, "needs unique, non-empty sample IDs as column names."))
+  }
+  if (!is.null(sample_ids) && !identical(colnames(m), sample_ids)) {
+    return(paste(name, "columns must be the samples of sample_meta, in the same order."))
+  }
+  NULL
+}
+
+#' Check the parts of a lipidomics payload the whole tab needs
+#'
+#' Required for the tab: \code{payload_source} "lipidomics", a 2.x
+#' \code{payload_version}, \code{sample_meta} with the sample IDs as row
+#' names, \code{expr_norm} and \code{expr_raw} (numeric matrices with unique
+#' lipid and sample IDs, columns = the rows of \code{sample_meta} in order,
+#' every \code{expr_norm} lipid also in \code{expr_raw}) and
+#' \code{feature_annot} (a data frame with a row per \code{expr_norm} lipid).
+#' Everything else is checked by the panel that uses it. Messages name fields,
+#' never data values.
+#'
+#' @param p The object read from the payload file.
+#' @return Character vector of problems; empty when the payload is usable.
+validate_lipid_payload <- function(p) {
+  if (!is.list(p) || is.data.frame(p)) {
+    return("The file does not hold a payload (a named list of objects).")
+  }
+  nms <- names(p)
+  if (length(p) == 0L || is.null(nms) || anyNA(nms) || !all(nzchar(nms)) || anyDuplicated(nms)) {
+    return("The payload's objects must have unique, non-empty names.")
+  }
+  probs <- character(0)
+
+  if (!identical(p[["payload_source"]], "lipidomics")) {
+    probs <- c(probs, "payload_source must be \"lipidomics\": this file is not a lipidomics payload.")
+  }
+  ver <- p[["payload_version"]]
+  if (!.lipid_str1(ver) || !grepl("^[0-9]+(\\.[0-9]+)*$", ver)) {
+    probs <- c(probs, "payload_version is missing or is not a version number such as \"2.0\".")
+  } else if (!identical(sub("\\..*$", "", ver), LIPID_PAYLOAD_MAJOR)) {
+    probs <- c(probs, sprintf("payload_version %s is not supported: this app reads version %s.x.",
+                              ver, LIPID_PAYLOAD_MAJOR))
+  }
+
+  sm <- p[["sample_meta"]]
+  sample_ids <- NULL
+  if (!is.data.frame(sm) || nrow(sm) == 0L) {
+    probs <- c(probs, "sample_meta must be a data frame with one row per sample.")
+  } else if (.row_names_info(sm) < 0L || !.lipid_ids_ok(rownames(sm))) {
+    probs <- c(probs, "sample_meta needs the sample IDs as row names.")
+  } else {
+    sample_ids <- rownames(sm)
+  }
+
+  en <- p[["expr_norm"]]
+  er <- p[["expr_raw"]]
+  pn <- .lipid_matrix_problem(en, "expr_norm", sample_ids)
+  pr <- .lipid_matrix_problem(er, "expr_raw", sample_ids)
+  probs <- c(probs, pn, pr)
+  if (is.null(pn) && is.null(pr) && !all(rownames(en) %in% rownames(er))) {
+    probs <- c(probs, "Every lipid of expr_norm must also be in expr_raw.")
+  }
+
+  fa <- p[["feature_annot"]]
+  if (!is.data.frame(fa)) {
+    probs <- c(probs, "feature_annot must be a data frame.")
+  } else if (is.null(pn) && !all(rownames(en) %in% rownames(fa))) {
+    probs <- c(probs, "feature_annot needs a row, named by lipid ID, for every lipid of expr_norm.")
+  }
+  unique(probs)
+}
+
+#' Read, validate and load the lipidomics payload
+#'
+#' Every step is guarded: a corrupt file, a wrong object or a failure while
+#' adapting the sample metadata is returned as a problem and leaves \code{env}
+#' empty, so the app and the other omics tabs still start.
+#'
+#' @param path Path of the payload RDS.
+#' @param env  Environment to fill (lipidomics_env).
+#' @return Character vector of problems; empty when the payload was loaded.
+load_lipid_payload <- function(path, env) {
+  p <- tryCatch(readRDS(path), error = function(e) e)
+  if (inherits(p, "error")) {
+    return("The payload file could not be read: it is corrupt or not an RDS file.")
+  }
+  probs <- tryCatch(validate_lipid_payload(p),
+                    error = function(e) "The payload could not be checked: its objects have unexpected types.")
+  if (length(probs) > 0L) return(probs)
+  ok <- tryCatch({
+    list2env(p, envir = env)
+    apply_sample_meta_aes(env)
+    TRUE
+  }, error = function(e) FALSE)
+  if (!ok) {
+    rm(list = ls(env, all.names = TRUE), envir = env)
+    return("The payload's sample metadata could not be prepared for display.")
+  }
+  character(0)
+}
+
+#' The Lipidomics tab's content when the payload cannot be used
+#'
+#' @param problems Character vector from \code{load_lipid_payload()}.
+#' @return A tag.
+lipid_payload_error_ui <- function(problems) {
+  shiny::div(
+    class = "alert alert-danger", style = "margin:16px;",
+    shiny::tags$b("The lipidomics results cannot be shown."),
+    shiny::tags$p("data/shiny_payload_lipidomics.rds does not meet the payload contract",
+                  "(SHINY_PAYLOAD_HANDOFF.md, section 9). The other tabs are not affected.",
+                  "Problems found:"),
+    shiny::tags$ul(lapply(problems, shiny::tags$li)),
+    shiny::tags$p("Rebuild the payload with the current pipeline, or replace the file.")
+  )
+}
+
+# ---- expr_long and matrix downloads ------------------------------------------
+
+#' Check expr_long against the working matrix
+#'
+#' The contract makes expr_long the long form of every cell of the working
+#' matrix (NA kept): columns feature_id, sample_id, value, one row per lipid
+#' and sample of expr_norm.
+#'
+#' @param env lipidomics_env (validated).
+#' @return NULL when usable, else a message.
+lipid_expr_long_problem <- function(env) {
+  el <- env_get_optional(env, "expr_long")
+  en <- env_get_optional(env, "expr_norm")
+  if (!is.data.frame(el)) return("expr_long is not in this payload.")
+  if (!all(c("feature_id", "sample_id", "value") %in% names(el))) {
+    return("expr_long lacks a feature_id, sample_id or value column.")
+  }
+  if (!is.numeric(el$value)) return("expr_long values are not numeric.")
+  f <- as.character(el$feature_id)
+  s <- as.character(el$sample_id)
+  if (anyNA(f) || anyNA(s)) return("expr_long has rows without a lipid or sample ID.")
+  if (!all(f %in% rownames(en)) || !all(s %in% colnames(en))) {
+    return("expr_long holds lipids or samples that are not in the analysed matrix.")
+  }
+  if (anyDuplicated(cbind(match(f, rownames(en)), match(s, colnames(en))))) {
+    return("expr_long holds the same lipid and sample more than once.")
+  }
+  n_missing <- nrow(en) * ncol(en) - nrow(el)
+  if (n_missing > 0) {
+    return(sprintf(paste("expr_long is incomplete: %d lipid/sample value(s) of the working",
+                         "matrix have no row."), n_missing))
+  }
+  NULL
+}
+
+#' Rebuild a matrix from expr_long
+#'
+#' Rows are \code{feature_ids} and columns \code{sample_ids}, in the order
+#' given. Values are copied as they are, NA included; nothing is filled. A
+#' requested cell with no row in expr_long, or with more than one, is an
+#' error: it is never written as a missing value.
+#'
+#' @param expr_long   data.frame with feature_id, sample_id, value.
+#' @param feature_ids Lipid IDs (rows), unique.
+#' @param sample_ids  Sample IDs (columns), unique.
+#' @return Numeric matrix.
+#' @examples
+#' el <- data.frame(feature_id = c("L1", "L1", "L2", "L2"),
+#'                  sample_id = c("S1", "S2", "S1", "S2"), value = c(1, NA, 3, 4))
+#' lipid_long_to_matrix(el, c("L2", "L1"), c("S1", "S2"))
+lipid_long_to_matrix <- function(expr_long, feature_ids, sample_ids) {
+  fi <- match(as.character(expr_long$feature_id), feature_ids)
+  si <- match(as.character(expr_long$sample_id), sample_ids)
+  keep <- !is.na(fi) & !is.na(si)
+  idx <- cbind(fi[keep], si[keep])
+  if (anyDuplicated(idx)) {
+    stop("expr_long holds the same lipid and sample more than once; the matrix is not written.",
+         call. = FALSE)
+  }
+  m <- matrix(NA_real_, length(feature_ids), length(sample_ids),
+              dimnames = list(feature_ids, sample_ids))
+  seen <- matrix(FALSE, length(feature_ids), length(sample_ids))
+  m[idx] <- as.numeric(expr_long$value[keep])
+  seen[idx] <- TRUE
+  if (!all(seen)) {
+    stop(sprintf(paste("%d lipid/sample value(s) of the requested matrix have no row in",
+                       "expr_long; the matrix is not written."), sum(!seen)), call. = FALSE)
+  }
+  m
+}
+
+#' Write a lipid matrix as the app's other matrix downloads do
+#'
+#' Tab-separated, first column \code{Name} (the unique lipid ID, as in the
+#' other omics' matrix downloads), then one column per sample; NA as "NA".
+#'
+#' @param mat  Numeric matrix with lipid IDs as row names.
+#' @param file Output path.
+#' @return \code{file}, invisibly.
+lipid_write_matrix_tsv <- function(mat, file) {
+  df <- data.frame(Name = rownames(mat), as.data.frame(mat), check.names = FALSE)
+  utils::write.table(df, file, sep = "\t", quote = FALSE, row.names = FALSE,
+                     col.names = TRUE, na = "NA")
+  invisible(file)
+}
+
+#' The lipids the pipeline called significant in one contrast
+#'
+#' @param env      lipidomics_env.
+#' @param contrast A Contrast_name.
+#' @return Lipid IDs with \code{pass.<contrast> == 1}, in expr_norm row order;
+#'   NULL when the contrast has no pass column.
+lipid_sig_ids <- function(env, contrast) {
+  ds <- env_get_optional(env, "de_stats")
+  col <- paste0("pass.", contrast)
+  if (!is.data.frame(ds) || !col %in% names(ds)) return(NULL)
+  pass <- ds[[col]]
+  sig <- as.character(ds$feature_id)[!is.na(pass) & pass == 1]
+  ids <- rownames(env_get_optional(env, "expr_norm"))
+  ids[ids %in% sig]
+}
+
+# ---- Labels ------------------------------------------------------------------
+
+.lipid_norm_names <- c(tss = "TSS", pqn = "PQN", median = "median", sum = "sum",
+                       eigenms = "EigenMS", eigenms_forced = "EigenMS (forced)",
+                       bio_factor = "biological-factor", quantile = "quantile")
+
+# Label from the three preprocessing steps; `upstream` TRUE when the input was
+# normalized before the pipeline.
+.lipid_preproc_label <- function(sample_norm, transform, scaling, upstream) {
+  sn <- tolower(sample_norm)
+  tr <- tolower(transform)
+  sc <- tolower(scaling)
+  desc <- character(0)
+  if (isTRUE(upstream)) desc <- "input normalized upstream"
+  if (!sn %in% c("none", "")) {
+    nm <- if (sn %in% names(.lipid_norm_names)) .lipid_norm_names[[sn]] else sample_norm
+    desc <- c(desc, paste0(nm, "-normalized"))
+  } else if (!isTRUE(upstream)) {
+    desc <- c(desc, "no sample normalization in the pipeline")
+  }
+  if (tr == "none") desc <- c(desc, "untransformed")
+  head <- switch(tr, none = "Intensity", log2 = "Log2 intensity", log10 = "Log10 intensity",
+                 glog10 = "glog10 intensity", paste(transform, "intensity"))
+  tail <- switch(sc, none = "", auto = ", autoscaled per lipid",
+                 pareto = ", Pareto-scaled per lipid", paste0(", ", scaling, "-scaled per lipid"))
+  paste0(head, " (", paste(desc, collapse = ", "), ")", tail)
+}
+
+#' Label of the working matrix (expr_norm, expr_long)
+#'
+#' From \code{analysis_info$preprocessing}; else from \code{norm_method}
+#' ("<sample_norm>/<transform>/<scaling>"); else "Intensity (preprocessing
+#' not recorded)". It never says "normalized" unless a normalization is
+#' recorded.
+#'
+#' @param env lipidomics_env.
+#' @return Character label, e.g. "Log2 intensity (PQN-normalized)".
+lipid_intensity_label <- function(env) {
+  info <- env_get_optional(env, "analysis_info")
+  pre <- if (is.list(info)) info$preprocessing
+  if (is.list(pre) && .lipid_str1(pre$sample_norm) && .lipid_str1(pre$transform) &&
+      .lipid_str1(pre$scaling)) {
+    return(.lipid_preproc_label(pre$sample_norm, pre$transform, pre$scaling,
+                                isTRUE(pre$input_already_normalized)))
+  }
+  nm <- env_get_optional(env, "norm_method")
+  if (.lipid_str1(nm)) {
+    parts <- strsplit(nm, "/", fixed = TRUE)[[1]]
+    if (length(parts) == 3L && all(nzchar(parts))) {
+      return(.lipid_preproc_label(parts[1], parts[2], parts[3], upstream = NA))
+    }
+  }
+  "Intensity (preprocessing not recorded)"
+}
+
+#' Label of the expr_raw download
+#'
+#' expr_raw is the filtered input before the pipeline's preprocessing; when the
+#' input was normalized upstream it is not "before normalization".
+#'
+#' @param env lipidomics_env.
+#' @return Character label.
+lipid_raw_matrix_label <- function(env) {
+  info <- env_get_optional(env, "analysis_info")
+  up <- if (is.list(info) && is.list(info$preprocessing)) info$preprocessing$input_already_normalized
+  if (isTRUE(up)) {
+    "Filtered input intensities – all lipids (as supplied, normalized upstream; before the pipeline's preprocessing)"
+  } else {
+    "Filtered input intensities – all lipids (before the pipeline's preprocessing)"
+  }
+}
+
+# ---- Differential analysis ---------------------------------------------------
+
+#' State of the differential analysis in the payload
+#'
+#' @param env lipidomics_env.
+#' @return list(ok, ran, msg, contrasts): \code{ran} FALSE when DE did not run
+#'   (contrasts, de_stats and de_rule all NULL); \code{ok} FALSE with a message
+#'   when it ran but a field the DE views need is missing or malformed.
+lipid_de_status <- function(env) {
+  ds   <- env_get_optional(env, "de_stats")
+  ct   <- env_get_optional(env, "contrasts")
+  rule <- env_get_optional(env, "de_rule")
+  if (is.null(ds) && is.null(ct) && is.null(rule)) {
+    return(list(ok = FALSE, ran = FALSE, msg = "Differential analysis was not run for this dataset."))
+  }
+  bad <- function(m) {
+    list(ok = FALSE, ran = TRUE,
+         msg = paste("The differential analysis results in this payload are incomplete:", m))
+  }
+  if (!is.data.frame(ct) || !"Contrast_name" %in% names(ct) || nrow(ct) == 0L) {
+    return(bad("contrasts is missing or has no Contrast_name."))
+  }
+  cn <- as.character(ct$Contrast_name)
+  if (!.lipid_ids_ok(cn)) return(bad("contrast names must be unique and non-empty."))
+  if (!is.data.frame(ds) || !"feature_id" %in% names(ds)) {
+    return(bad("de_stats is missing or has no feature_id column."))
+  }
+  if (!.lipid_ids_ok(as.character(ds$feature_id))) {
+    return(bad("de_stats lipid IDs must be unique and non-empty."))
+  }
+  num_or_na <- function(x) is.numeric(x) || (is.logical(x) && all(is.na(x)))
+  for (cn_i in cn) {
+    cols <- paste0(c("linearFC.", "log2FC.", "AveExpr.", "pvalue.", "padj.", "pass."), cn_i)
+    miss <- setdiff(cols, names(ds))
+    if (length(miss) > 0L) return(bad(paste0("de_stats lacks ", paste(miss, collapse = ", "), ".")))
+    if (!all(vapply(ds[cols], num_or_na, logical(1)))) {
+      return(bad(sprintf("the de_stats columns of contrast %s must be numeric.", cn_i)))
+    }
+    for (pc in paste0(c("pvalue.", "padj."), cn_i)) {
+      p <- ds[[pc]]
+      if (any(!is.na(p) & (p < 0 | p > 1))) return(bad(sprintf("%s has values outside 0-1.", pc)))
+    }
+    pass <- ds[[paste0("pass.", cn_i)]]
+    if (any(!is.na(pass) & !pass %in% c(0, 1))) {
+      return(bad(sprintf("pass.%s must be 0 or 1.", cn_i)))
+    }
+  }
+  if (!is.list(rule) || !.lipid_str1(rule$label) || !is.logical(rule$use_adjusted_p) ||
+      length(rule$use_adjusted_p) != 1L || is.na(rule$use_adjusted_p)) {
+    return(bad("de_rule is missing or incomplete."))
+  }
+  list(ok = TRUE, ran = TRUE, msg = NULL, contrasts = cn)
+}
+
+# The test and the significance rule of the run, for captions and the Methods
+# box. NULL when DE did not run.
+lipid_de_rule_text <- function(env) {
+  rule <- env_get_optional(env, "de_rule")
+  info <- env_get_optional(env, "analysis_info")
+  if (!is.list(rule) || !.lipid_str1(rule$label)) return(NULL)
+  test <- if (is.list(info) && .lipid_str1(info$de_test)) info$de_test else NULL
+  if (!is.null(test) && isTRUE(info$paired) && .lipid_str1(info$pairing_column)) {
+    test <- paste0(test, ", paired by ", info$pairing_column)
+  }
+  paste0(if (!is.null(test)) paste0(test, ". "), "Significant: ", rule$label, ".")
+}
+
+#' Caption under the volcano and MA plots
+#'
+#' @param env      lipidomics_env.
+#' @param contrast Selected Contrast_name, or NULL.
+#' @return A tag.
+lipid_de_caption_ui <- function(env, contrast = NULL) {
+  st <- lipid_de_status(env)
+  if (!isTRUE(st$ok)) return(shiny::helpText(st$msg))
+  info <- env_get_optional(env, "analysis_info")
+  lines <- list(paste(
+    "Red points are the lipids the pipeline called significant (pass = 1); no cutoff in",
+    "the app changes them.", lipid_de_rule_text(env),
+    "The volcano y axis is the raw (nominal) p-value; lipids without a p-value in this",
+    "contrast are not drawn."))
+  if (!is.null(contrast) && contrast %in% st$contrasts) {
+    pp <- if (is.list(info)) info$pairing_per_contrast
+    if (isTRUE(info$paired) && is.data.frame(pp) && all(c("contrast", "subjects_in_both") %in% names(pp))) {
+      r <- pp[as.character(pp$contrast) == contrast, , drop = FALSE]
+      if (nrow(r) == 1L) {
+        lines <- c(lines, sprintf("Paired by %s: %s subject(s) measured in both groups of this contrast.",
+                                  .lipid_or(info$pairing_column, "subject"), format(r$subjects_in_both)))
+      }
+    }
+    sm <- env_get_optional(env, "de_summary")
+    if (is.data.frame(sm) && all(c("contrast", "up", "down", "total") %in% names(sm))) {
+      r <- sm[as.character(sm$contrast) == contrast, , drop = FALSE]
+      if (nrow(r) == 1L) {
+        tested <- if ("tested" %in% names(sm) && !is.na(r$tested)) paste0(format(r$tested), " lipids tested; ") else ""
+        lines <- c(lines, if (isTRUE(r$total == 0)) {
+          paste0(tested, "no lipid is significant in this contrast under the run's rule.")
+        } else {
+          sprintf("%s%s significant: %s up, %s down.", tested, format(r$total), format(r$up), format(r$down))
+        })
+      }
+    }
+    p <- env_get_optional(env, "de_stats")[[paste0("pvalue.", contrast)]]
+    n0 <- sum(!is.na(p) & p == 0)
+    if (n0 > 0) {
+      lines <- c(lines, sprintf(paste("%d p-value(s) are reported as 0; they are drawn at the top",
+                                      "of the volcano's axis (tables keep the reported value)."), n0))
+    }
+  }
+  shiny::helpText(lapply(lines, shiny::tags$p))
+}
+
+#' What the MA plot's x axis is, or why there is no MA plot
+#'
+#' AveExpr.<contrast> is drawn as stored, on a linear axis, only when the
+#' payload's metadata say it is log2 and agree with each other: limma on a
+#' log2 matrix (AveExpr = mean of log2(intensity + pseudocount), fold changes
+#' from the model), or a two-group test (t-test, Welch, Wilcoxon: AveExpr =
+#' log2 of the mean intensity before transformation, fold changes from that
+#' matrix). Scaling does not reach AveExpr: the tests run on the unscaled
+#' matrix. Nothing is computed from the data.
+#'
+#' @param env lipidomics_env.
+#' @return list(valid, reason, x_title, x_hover).
+lipid_ma_axis <- function(env) {
+  no <- function(reason) list(valid = FALSE, reason = paste("MA plot not available:", reason),
+                              x_title = NULL, x_hover = NULL)
+  info <- env_get_optional(env, "analysis_info")
+  if (!is.list(info)) return(no("the payload does not record how the analysis ran (analysis_info)."))
+  flag   <- info$ave_expr_is_log2
+  method <- info$de_method
+  fcf    <- info$fold_change_from
+  pre    <- info$preprocessing
+  tr     <- if (is.list(pre) && .lipid_str1(pre$transform)) tolower(pre$transform) else NA_character_
+  if (!(is.logical(flag) && length(flag) == 1L && !is.na(flag))) {
+    return(no("the payload does not state the scale of AveExpr."))
+  }
+  if (!.lipid_str1(method)) return(no("the payload does not record the test (de_method)."))
+  if (!.lipid_str1(fcf)) {
+    return(no("the payload does not record where the fold changes come from (fold_change_from)."))
+  }
+  method <- tolower(method)
+  if (method == "limma" && is.na(tr)) {
+    return(no("the payload does not record the transform, so limma's AveExpr scale cannot be checked."))
+  }
+  limma_log2 <- method == "limma" && identical(tr, "log2")
+  expected   <- method != "limma" || limma_log2
+  fcf_ok <- if (limma_log2) c("limma_model", "limma_blocked_model") else c("expr_norm_lin", "paired_expr_norm_lin")
+  if (!identical(flag, expected) || !fcf %in% fcf_ok) {
+    return(no(paste("the payload's analysis metadata disagree (test, transform, fold-change",
+                    "source and AveExpr scale).")))
+  }
+  if (!flag) return(no(sprintf("limma's AveExpr is on its input scale (transform: %s), not log2.", tr)))
+  pc <- if (is.list(pre) && is.numeric(pre$pseudocount) && length(pre$pseudocount) == 1L) {
+    format(pre$pseudocount)
+  }
+  x_title <- if (method == "limma") {
+    paste0("Mean log2 intensity, limma AveExpr",
+           if (!is.null(pc)) paste0(" (log2 of intensity + ", pc, ")"))
+  } else if (isTRUE(info$paired)) {
+    "log2 of the mean intensity of the paired samples (before transformation)"
+  } else {
+    "log2 of the mean intensity of the two compared groups (before transformation)"
+  }
+  list(valid = TRUE, reason = NULL, x_title = x_title, x_hover = "AveExpr")
+}
+
+# Methods box: what ran, as the payload records it.
+lipid_methods_ui <- function(env) {
+  info <- env_get_optional(env, "analysis_info")
+  if (!is.list(info)) return(shiny::helpText("Analysis information is not in this payload."))
+  pre  <- info$preprocessing
+  fill <- info$display_fill
+  ma   <- lipid_ma_axis(env)
+  item <- function(label, value) {
+    if (is.null(value) || length(value) == 0) return(NULL)
+    shiny::tags$li(shiny::tags$b(paste0(label, ": ")), paste(as.character(value), collapse = ", "))
+  }
+  shiny::tags$ul(
+    item("Differential abundance", .lipid_or(lipid_de_rule_text(env), "not run")),
+    item("Fold change from", info$fold_change_from),
+    item("Paired", if (isTRUE(info$paired)) paste0("yes, by ", info$pairing_column) else "no"),
+    item("Working matrix", lipid_intensity_label(env)),
+    item("Missing values", if (is.list(pre)) pre$na_policy),
+    item("MA plot x axis", if (isTRUE(ma$valid)) ma$x_title else sub("^MA plot not available: ", "not drawn: ", ma$reason)),
+    if (is.data.frame(fill) && nrow(fill) > 0)
+      shiny::tags$li(paste(
+        nrow(fill), "missing value(s) of the working matrix are filled with the lipid's",
+        "median in expr_norm, for display only: the interactive heatmaps and the Explorers",
+        "show filled values. The boxplots, density plot and matrix downloads use the",
+        "unfilled values (expr_long)."))
+  )
+}
+
+# ---- QC views ----------------------------------------------------------------
+
+#' Why the all-samples QC view cannot be shown
+#'
+#' @param env lipidomics_env.
+#' @return NULL when qc_all_samples is absent or usable, else a message.
+lipid_qc_view_problem <- function(env) {
+  qa <- env_get_optional(env, "qc_all_samples")
+  if (is.null(qa)) return(NULL)
+  sm <- if (is.list(qa)) qa$sample_meta
+  if (!is.data.frame(sm) || nrow(sm) == 0L || .row_names_info(sm) < 0L || !.lipid_ids_ok(rownames(sm))) {
+    return("The all-samples view is not shown: its sample table is missing or has no sample IDs.")
+  }
+  pca <- qa$pca_object
+  if (!is.null(pca) && (!is.matrix(pca$x) || !identical(rownames(pca$x), rownames(sm)))) {
+    return("The all-samples view is not shown: its PCA does not match its sample table.")
+  }
+  NULL
+}
+
+#' Environment of the all-samples QC view
+#'
+#' Built from payload$qc_all_samples with the main tab's design aesthetics, so
+#' the existing PCA helpers work unchanged. It is a separate environment: the
+#' view never changes lipidomics_env, so DE, class analysis, clustering, the
+#' Explorers and the downloads are not affected by it.
+#'
+#' @param env lipidomics_env.
+#' @return An environment, or NULL when the view is absent or unusable.
+lipid_qc_view_env <- function(env) {
+  qa <- env_get_optional(env, "qc_all_samples")
+  if (is.null(qa) || !is.null(lipid_qc_view_problem(env))) return(NULL)
+  aes_keys <- c("sample_id", "color", "shape", "group")
+  aes <- mget(aes_keys, envir = env, ifnotfound = list(NULL))
+  tryCatch({
+    e <- list2env(c(qa, aes[!vapply(aes, is.null, logical(1))]),
+                  envir = new.env(parent = emptyenv()))
+    apply_sample_meta_aes(e)
+    e
+  }, error = function(err) NULL)
+}
+
+#' Caption of the interactive sample distance heatmap
+#'
+#' @param env lipidomics_env.
+#' @return A tag.
+lipid_interactive_heatmap_note <- function(env) {
+  info <- env_get_optional(env, "analysis_info")
+  fill <- if (is.list(info)) info$display_fill
+  n <- if (is.data.frame(fill)) nrow(fill) else NA_integer_
+  base <- paste("Euclidean distances between the analysed samples, computed in the app on the",
+                "display matrix (expr_norm, all lipids).")
+  detail <- if (is.na(n)) {
+    "Whether missing values were filled for display is not recorded in this payload."
+  } else if (n > 0) {
+    paste(n, "missing value(s) are filled with the lipid's median for display. Filled values",
+          "pull samples together, so the distances and the clustering can differ from the",
+          "stored heatmap above, which uses only the lipids without missing values.")
+  } else {
+    "No value is filled. The stored heatmap above is the report's and remains the reference."
+  }
+  shiny::helpText(base, detail)
+}
+
+# Draw a stored pheatmap object (samples_hm) or show a "not available" message.
+lipid_draw_pheatmap <- function(hm) {
+  shiny::validate(shiny::need(!is.null(hm) && !is.null(hm$gtable),
+                              "The stored sample distance heatmap is not available for this view."))
+  tryCatch({
+    grid::grid.newpage()
+    grid::grid.draw(hm$gtable)
+  }, error = function(e) {
+    shiny::validate(shiny::need(FALSE, "The stored sample distance heatmap could not be drawn."))
+  })
+}
+
+# ---- Lipid Class Analysis ----------------------------------------------------
+
+#' The stored figure of a class analysis for a selection
+#'
+#' Per-contrast figures exist only when the study has more than two groups
+#' (contract 9.2). With two groups, the figure drawn for all groups is the
+#' one contrast's, and it is returned with a note saying so. Any other missing
+#' figure is reported, never replaced by another one.
+#'
+#' @param figs        Named list of list(plot, width, height), or NULL.
+#' @param label       Selected contrast label, or NULL for all groups.
+#' @param n_contrasts Number of contrasts of the class analysis.
+#' @return list(fig, note, reason).
+lipid_fig_select <- function(figs, label, n_contrasts) {
+  if (!is.list(figs) || length(figs) == 0L) {
+    return(list(fig = NULL, note = NULL, reason = "This figure was not produced for this run."))
+  }
+  if (is.null(label)) {
+    return(list(fig = figs[["all"]], note = "All groups.",
+                reason = "There is no all-groups figure for this analysis."))
+  }
+  if (!is.null(figs[[label]])) return(list(fig = figs[[label]], note = NULL, reason = NULL))
+  if (length(setdiff(names(figs), "all")) == 0L && n_contrasts == 1L && !is.null(figs[["all"]])) {
+    return(list(fig = figs[["all"]], reason = NULL,
+                note = "The study has two groups, so the figure of all groups is this contrast's figure."))
+  }
+  list(fig = NULL, note = NULL, reason = "There is no figure for this contrast in this run.")
+}
+
+#' A section note of the HTML report, with its guide link
+#'
+#' The report links to its own Lipid Nomenclature Guide anchor. Here the link
+#' opens the guide sub-tab (a Shiny input, the app's usual link pattern), or
+#' becomes plain text when there is no guide.
+#'
+#' @param lc         payload$lipid_class.
+#' @param key        Section key of lc$notes.
+#' @param link_input Input ID the link sets, or NULL for plain text.
+#' @return HTML string, or NULL.
+lipid_note_html <- function(lc, key, link_input = NULL) {
+  note <- if (is.list(lc$notes)) lc$notes[[key]] else NULL
+  if (!.lipid_str1(note)) return(NULL)
+  pattern <- "<a[^>]*href=[\"']#lipid-nomenclature-guide[\"'][^>]*>(.*?)</a>"
+  repl <- if (is.null(link_input)) "\\1" else sprintf(
+    paste0("<a href=\"#\" onclick=\"Shiny.setInputValue('%s', Date.now(), {priority:'event'});",
+           " return false;\">\\1</a>"), link_input)
+  gsub(pattern, repl, note, perl = TRUE)
+}
+
+#' Class statistics table
+#'
+#' Rows are tinted where fdr < fdr_cutoff, the class analysis's own rule. With
+#' no recorded cutoff nothing is tinted.
+#'
+#' @param df         Statistics rows, or NULL.
+#' @param fdr_cutoff payload$lipid_class$fdr_cutoff, or NULL.
+#' @param empty_msg  Message when there are no rows.
+#' @return A DT widget.
+lipid_stats_dt <- function(df, fdr_cutoff, empty_msg = "No statistics for this selection.") {
+  shiny::validate(shiny::need(is.data.frame(df) && nrow(df) > 0, empty_msg))
+  if ("fdr" %in% names(df) && is.numeric(fdr_cutoff)) {
+    df$significant <- ifelse(!is.na(df$fdr) & df$fdr < fdr_cutoff, "yes", "no")
+  }
+  dt <- DT::datatable(df, rownames = FALSE, filter = "top",
+                      extensions = "Buttons",
+                      options = list(pageLength = 20, scrollX = TRUE, dom = "Bfrtip",
+                                     buttons = c("copy", "csv", "excel")))
+  num_cols <- intersect(c("log2FC", "p_value", "fdr", "odds_ratio", "expected",
+                          "pct_class_changed"), names(df))
+  num_cols <- num_cols[vapply(df[num_cols], is.numeric, logical(1))]
+  if (length(num_cols) > 0) dt <- DT::formatSignif(dt, num_cols, 3)
+  if ("significant" %in% names(df)) {
+    dt <- DT::formatStyle(dt, "significant", target = "row",
+                          backgroundColor = DT::styleEqual("yes", "#f5d49a"))
+  }
+  dt
+}
+
+#' One line under a class statistics table
+#'
+#' @param df         Statistics rows shown.
+#' @param fdr_cutoff Class FDR cutoff, or NULL.
+#' @return Character, or NULL when there is nothing to summarise.
+lipid_stats_summary <- function(df, fdr_cutoff) {
+  if (!is.data.frame(df) || nrow(df) == 0L || !"fdr" %in% names(df)) return(NULL)
+  if (!is.numeric(fdr_cutoff)) return("The class FDR cutoff is not recorded in this payload; no row is tinted.")
+  n_sig <- sum(!is.na(df$fdr) & df$fdr < fdr_cutoff)
+  if (n_sig == 0L) {
+    sprintf("Tested: no class statistic reaches FDR < %s in this selection.", format(fdr_cutoff))
+  } else {
+    sprintf("%d of %d class statistics reach FDR < %s (tinted).", n_sig, nrow(df), format(fdr_cutoff))
+  }
+}
+
+# Plain interactive table (coverage tables, correlation matrix).
+lipid_plain_dt <- function(df, empty_msg = "Not available for this run.") {
+  shiny::validate(shiny::need(is.data.frame(df) && nrow(df) > 0, empty_msg))
+  DT::datatable(df, rownames = FALSE, filter = "top", extensions = "Buttons",
+                options = list(pageLength = 20, scrollX = TRUE, dom = "Bfrtip",
+                               buttons = c("copy", "csv", "excel")))
+}
+
+# payload$lipid_class$class_summary as a table, or NULL.
+.lipid_class_summary_df <- function(x) {
+  if (is.data.frame(x)) return(x)
+  if (is.atomic(x) && length(x) > 0L && !is.null(names(x))) {
+    return(data.frame(lipid_class = names(x), n_lipids = unname(as.vector(x)),
+                      stringsAsFactors = FALSE))
+  }
+  NULL
+}
+
+#' UI of the "Lipid Class Analysis" sub-tab
+#'
+#' @param id_prefix Prefix of every input and output ID.
+#' @return A bslib nav_panel.
+lipid_class_panel_ui <- function(id_prefix) {
+  id <- function(s) paste0(id_prefix, "_", s)
+  fig_block <- function(key, title = NULL) {
+    shiny::tagList(
+      if (!is.null(title)) shiny::h4(title, class = "plot-title full"),
+      shiny::uiOutput(id(paste0(key, "_fignote"))),
+      shiny::div(style = "overflow-x:auto;",
+                 shinycssloaders::withSpinner(shiny::plotOutput(id(paste0(key, "_plot")),
+                                                                height = "auto"), type = 4)),
+      shiny::div(style = "display:flex; justify-content:flex-end; margin:6px 0;",
+                 shiny::downloadButton(id(paste0(key, "_dl")), "Download figure (PDF)",
+                                       class = "btn btn-default btn-sm"))
+    )
+  }
+  section <- function(title, key, ...) {
+    bslib::nav_panel(
+      title,
+      shiny::uiOutput(id(paste0(key, "_note"))),
+      ...,
+      DT::DTOutput(id(paste0(key, "_table"))),
+      shiny::uiOutput(id(paste0(key, "_summary")))
+    )
+  }
+  bslib::nav_panel(
+    "Lipid Class Analysis",
+    shiny::div(
+      style = "padding:14px 16px;",
+      shiny::h4("Lipid Class Analysis", class = "plot-title full"),
+      shiny::uiOutput(id("availability_ui")),
+      shiny::uiOutput(id("context_ui")),
+      shiny::selectInput(id("contrast"), "Groups / contrast:", choices = NULL, width = "320px"),
+      bslib::navset_tab(
+        id = id("subtab"),
+        section("Class abundance",  "abundance",  fig_block("abundance")),
+        section("Chain saturation", "saturation", fig_block("saturation")),
+        bslib::nav_panel(
+          "Chain length",
+          shiny::uiOutput(id("length_note")),
+          fig_block("length", "Chain length categories"),
+          DT::DTOutput(id("length_table")),
+          shiny::uiOutput(id("length_summary")),
+          shiny::tags$hr(),
+          fig_block("length_c", "Exact carbon number"),
+          DT::DTOutput(id("length_c_table")),
+          shiny::uiOutput(id("length_c_summary"))
+        ),
+        section("Per-class profiles", "per_class",
+                shiny::selectInput(id("class"), "Lipid class:", choices = NULL, width = "320px"),
+                fig_block("per_class")),
+        section("Class correlation", "correlation", fig_block("correlation")),
+        section("Class ORA",         "ora",         fig_block("ora")),
+        bslib::nav_panel(
+          "Structure map",
+          shiny::uiOutput(id("structure_note")),
+          fig_block("structure")
+        ),
+        bslib::nav_panel(
+          "Coverage",
+          shiny::uiOutput(id("coverage_summary")),
+          shiny::h4("Chain parsing outcome", class = "plot-title full"),
+          DT::DTOutput(id("coverage_status")),
+          shiny::h4("Class source", class = "plot-title full"),
+          DT::DTOutput(id("coverage_source")),
+          shiny::h4("Per lipid", class = "plot-title full"),
+          DT::DTOutput(id("coverage_per_lipid"))
+        )
+      )
+    )
+  )
+}
+
+#' Server side of the "Lipid Class Analysis" sub-tab
+#'
+#' Reads payload$lipid_class once (payloads are static). Every figure is the
+#' report's stored ggplot, rendered as is; every table is the pipeline's. A
+#' contrast without its own figure or statistics shows a message; nothing is
+#' borrowed from another selection.
+#'
+#' @param session,input,output Shiny objects.
+#' @param env        lipidomics_env.
+#' @param id_prefix  Prefix used by lipid_class_panel_ui().
+#' @param link_input Input ID that the guide links in the notes set, or NULL.
+#' @return invisible(NULL).
+wire_lipid_class <- function(session, input, output, env, id_prefix, link_input = NULL) {
+  id <- function(s) paste0(id_prefix, "_", s)
+  lc <- env_get_optional(env, "lipid_class")
+  available <- is.list(lc)
+
+  output[[id("availability_ui")]] <- shiny::renderUI({
+    if (available) return(NULL)
+    shiny::tags$div("The lipid class analysis was not run for this dataset.",
+                    style = "color:#888; padding:8px 0;")
+  })
+  if (!available) return(invisible(NULL))
+
+  fdr_cut <- if (is.numeric(lc$fdr_cutoff) && length(lc$fdr_cutoff) == 1L) lc$fdr_cutoff else NULL
+  ct <- lc$contrasts
+  labels <- if (is.data.frame(ct) && "label" %in% names(ct)) as.character(ct$label) else character(0)
+  n_ct <- length(labels)
+
+  shiny::updateSelectInput(
+    session, id("contrast"),
+    choices  = c("All groups" = "all", stats::setNames(labels, mummichog_contrast_label(labels))),
+    selected = if (n_ct == 1L) labels else "all")
+  classes <- names(lc$per_class)
+  if (is.null(classes)) classes <- character(0)
+  shiny::updateSelectInput(session, id("class"), choices = classes,
+                           selected = if (length(classes)) classes[1])
+
+  sel_label <- shiny::reactive({
+    v <- input[[id("contrast")]]
+    if (is.null(v) || identical(v, "all") || !v %in% labels) NULL else v
+  })
+
+  # Context: the test, the rule, pairing, contrasts and classes.
+  output[[id("context_ui")]] <- shiny::renderUI({
+    cov <- lc$coverage
+    cs  <- .lipid_class_summary_df(lc$class_summary)
+    shiny::tagList(
+      shiny::helpText(
+        sprintf("Class statistics: %s.", .lipid_or(lc$test_phrase, "the test of the report")),
+        if (is.null(fdr_cut)) "The class FDR cutoff is not recorded in this payload." else
+          sprintf(paste("A class statistic is significant at FDR < %s, the class analysis's",
+                        "own rule, independent of the lipid-level differential abundance rule."),
+                  format(fdr_cut)),
+        if (is.list(lc$pairing) && .lipid_str1(lc$pairing$column))
+          sprintf("Paired by %s.", lc$pairing$column),
+        if (is.list(cov) && !is.null(cov$n_resolved))
+          sprintf("%s of %s lipids have resolved chains; %s contribute to the chain analyses.",
+                  format(cov$n_resolved), format(cov$n_lipids), format(cov$n_contributing))),
+      shiny::tags$details(
+        style = "margin:4px 0 10px;",
+        shiny::tags$summary("Contrasts and classes of the class analysis"),
+        if (is.data.frame(ct)) shiny::tableOutput(id("contrasts_table")),
+        if (is.data.frame(cs)) shiny::tableOutput(id("class_summary_table")))
+    )
+  })
+  output[[id("contrasts_table")]] <- shiny::renderTable(ct, striped = TRUE, bordered = TRUE)
+  output[[id("class_summary_table")]] <- shiny::renderTable(
+    .lipid_class_summary_df(lc$class_summary), striped = TRUE, bordered = TRUE)
+
+  note_ui <- function(key) {
+    html <- lipid_note_html(lc, key, link_input)
+    if (is.null(html)) return(NULL)
+    shiny::tags$details(style = "margin:6px 0 10px;",
+                        shiny::tags$summary("About this analysis"),
+                        shiny::HTML(html))
+  }
+
+  # Figure output + note + PDF download for a reactive returning
+  # lipid_fig_select()'s list(fig, note, reason).
+  fig_output <- function(key, sel_r) {
+    output[[id(paste0(key, "_fignote"))]] <- shiny::renderUI({
+      sel <- sel_r()
+      if (is.null(sel$fig) || is.null(sel$note)) return(NULL)
+      shiny::helpText(sel$note)
+    })
+    output[[id(paste0(key, "_plot"))]] <- shiny::renderPlot({
+      sel <- sel_r()
+      shiny::validate(shiny::need(!is.null(sel$fig$plot), .lipid_or(sel$reason, "Not available.")))
+      print(sel$fig$plot)
+    },
+    # Size from the stored figure; a validation message must not fail the size callbacks.
+    width  = function() {
+      fig <- tryCatch(sel_r()$fig, error = function(e) NULL)
+      if (is.null(fig$width)) "auto" else round(fig$width * 96)
+    },
+    height = function() {
+      fig <- tryCatch(sel_r()$fig, error = function(e) NULL)
+      if (is.null(fig$height)) 120 else round(fig$height * 96)
+    },
+    res = 96)
+    output[[id(paste0(key, "_dl"))]] <- shiny::downloadHandler(
+      filename = function() paste0("Lipidomics_", key,
+                                   if (!is.null(sel_label())) paste0("_", sel_label()), ".pdf"),
+      content  = function(file) {
+        fig <- sel_r()$fig
+        if (is.null(fig$plot)) stop("No figure for this selection.", call. = FALSE)
+        ggplot2::ggsave(file, fig$plot, device = "pdf",
+                        width  = if (is.null(fig$width))  8 else fig$width,
+                        height = if (is.null(fig$height)) 6 else fig$height,
+                        limitsize = FALSE)
+      }
+    )
+  }
+
+  # Statistics rows of the selected contrast (every contrast for "All groups").
+  stats_for <- function(df) {
+    lab <- sel_label()
+    if (!is.data.frame(df) || is.null(lab) || !"contrast" %in% names(df)) return(df)
+    df[as.character(df$contrast) == lab, , drop = FALSE]
+  }
+  not_run <- paste("This analysis was not run for this dataset (the chain analyses need lipid",
+                   "names with parseable chains; see Coverage).")
+  # `wait_r`: optional reactive giving a message to show instead (e.g. no
+  # class selected yet), or NULL.
+  table_output <- function(key, block_r, wait_r = NULL) {
+    rows_r <- shiny::reactive({
+      b <- block_r()
+      if (!is.list(b) || is.null(b$stats)) return(NULL)
+      stats_for(b$stats)
+    })
+    output[[id(paste0(key, "_table"))]] <- DT::renderDT({
+      if (!is.null(wait_r)) shiny::validate(shiny::need(is.null(wait_r()), wait_r()))
+      b <- block_r()
+      shiny::validate(shiny::need(is.list(b), not_run),
+                      shiny::need(!is.null(b$stats), "No statistics were computed for this analysis."))
+      lipid_stats_dt(rows_r(), fdr_cut, "No statistics for this contrast.")
+    }, server = FALSE)
+    output[[id(paste0(key, "_summary"))]] <- shiny::renderUI({
+      txt <- lipid_stats_summary(rows_r(), fdr_cut)
+      if (is.null(txt)) NULL else shiny::helpText(txt)
+    })
+  }
+
+  # Class abundance and chain saturation.
+  for (key in c("abundance", "saturation")) local({
+    k <- key
+    output[[id(paste0(k, "_note"))]] <- shiny::renderUI(
+      note_ui(c(abundance = "class_abundance", saturation = "chain_saturation")[[k]]))
+    block_r <- shiny::reactive(lc[[k]])
+    fig_output(k, shiny::reactive({
+      if (!is.list(lc[[k]])) return(list(reason = not_run))
+      lipid_fig_select(lc[[k]]$figs, sel_label(), n_ct)
+    }))
+    table_output(k, block_r)
+  })
+
+  # Chain length: categories and exact carbon number.
+  output[[id("length_note")]] <- shiny::renderUI(note_ui("chain_length"))
+  len_r <- shiny::reactive(lc$length)
+  fig_output("length", shiny::reactive({
+    if (!is.list(lc$length)) return(list(reason = not_run))
+    lipid_fig_select(lc$length$figs, sel_label(), n_ct)
+  }))
+  fig_output("length_c", shiny::reactive({
+    if (!is.list(lc$length)) return(list(reason = not_run))
+    lipid_fig_select(lc$length$figs_c, sel_label(), n_ct)
+  }))
+  table_output("length", len_r)
+  table_output("length_c", shiny::reactive(
+    if (is.list(lc$length)) list(stats = lc$length$stats_c) else NULL))
+
+  # Per-class profiles.
+  sel_class <- shiny::reactive({
+    v <- input[[id("class")]]
+    if (is.null(v) || !v %in% classes) NULL else lc$per_class[[v]]
+  })
+  output[[id("per_class_note")]] <- shiny::renderUI(note_ui("chain_profiles"))
+  fig_output("per_class", shiny::reactive({
+    if (length(classes) == 0L) return(list(reason = not_run))
+    if (is.null(sel_class())) return(list(reason = "Select a lipid class above."))
+    lipid_fig_select(sel_class()$figs, sel_label(), n_ct)
+  }))
+  table_output("per_class", sel_class, wait_r = shiny::reactive({
+    if (length(classes) > 0L && is.null(sel_class())) "Select a lipid class above." else NULL
+  }))
+
+  # Class correlation: one figure of all samples, not specific to a contrast.
+  output[[id("correlation_note")]] <- shiny::renderUI(note_ui("class_correlation"))
+  fig_output("correlation", shiny::reactive({
+    fig <- if (is.list(lc$correlation) && is.list(lc$correlation$figs)) lc$correlation$figs[["all"]]
+    list(fig = fig, reason = "Class correlation was not computed for this run.",
+         note = "All samples: the class correlation does not depend on the contrast selected.")
+  }))
+  output[[id("correlation_table")]] <- DT::renderDT({
+    m <- if (is.list(lc$correlation)) lc$correlation$cor
+    shiny::validate(shiny::need(is.matrix(m) || is.data.frame(m),
+                                "Class correlation was not computed for this run."))
+    df <- data.frame(class = rownames(m), round(as.data.frame(m), 3), check.names = FALSE)
+    lipid_plain_dt(df)
+  }, server = FALSE)
+
+  # Class ORA and the structure map exist per contrast only.
+  pick_label <- function(what) {
+    lab <- sel_label()
+    if (is.null(lab)) return(list(reason = sprintf("Select a contrast above: %s is computed per contrast.", what)))
+    list(label = lab)
+  }
+  output[[id("ora_note")]] <- shiny::renderUI(note_ui("class_ora"))
+  fig_output("ora", shiny::reactive({
+    p <- pick_label("class ORA")
+    if (is.null(p$label)) return(p)
+    if (is.null(lc$ora)) return(list(reason = "Class ORA was not run (it needs the differential analysis)."))
+    list(fig = lc$ora_figs[[p$label]], reason = "There is no class ORA figure for this contrast.")
+  }))
+  ora_rows <- shiny::reactive({
+    lab <- sel_label()
+    ora <- lc$ora
+    if (is.null(lab) || !is.data.frame(ora) || !"contrast" %in% names(ora)) return(NULL)
+    ora[as.character(ora$contrast) == lab, , drop = FALSE]
+  })
+  output[[id("ora_table")]] <- DT::renderDT({
+    shiny::validate(
+      shiny::need(!is.null(sel_label()), "Select a contrast above: class ORA is computed per contrast."),
+      shiny::need(is.data.frame(lc$ora), "Class ORA was not run (it needs the differential analysis)."))
+    lipid_stats_dt(ora_rows(), fdr_cut, "No class ORA results for this contrast.")
+  }, server = FALSE)
+  output[[id("ora_summary")]] <- shiny::renderUI({
+    txt <- lipid_stats_summary(ora_rows(), fdr_cut)
+    if (is.null(txt)) NULL else shiny::helpText(txt)
+  })
+  output[[id("structure_note")]] <- shiny::renderUI(note_ui("structure_map"))
+  fig_output("structure", shiny::reactive({
+    p <- pick_label("the structure map")
+    if (is.null(p$label)) return(p)
+    list(fig = if (is.list(lc$structure_map)) lc$structure_map[[p$label]],
+         reason = "There is no structure map for this contrast in this run.")
+  }))
+
+  # Coverage of the chain parsing.
+  cov <- lc$coverage
+  output[[id("coverage_summary")]] <- shiny::renderUI({
+    shiny::validate(shiny::need(is.list(cov), "Chain parsing coverage is not in this payload."))
+    shiny::helpText(sprintf(
+      "%s of %s lipids have resolved chains; %s contribute to the chain analyses.",
+      format(cov$n_resolved), format(cov$n_lipids), format(cov$n_contributing)))
+  })
+  output[[id("coverage_status")]]    <- DT::renderDT(lipid_plain_dt(cov$by_status), server = FALSE)
+  output[[id("coverage_source")]]    <- DT::renderDT(lipid_plain_dt(cov$by_class_source), server = FALSE)
+  output[[id("coverage_per_lipid")]] <- DT::renderDT(lipid_plain_dt(cov$per_lipid), server = FALSE)
+
+  invisible(NULL)
+}
+
+# ---- Lipid Nomenclature Guide ------------------------------------------------
+
+#' Title of the guide sub-tab (also the target of the note links)
+LIPID_GUIDE_TAB <- "Lipid Nomenclature Guide"
+
+#' TRUE when the payload has the Lipid Nomenclature Guide
+#'
+#' @param env lipidomics_env.
+#' @return Logical.
+lipid_guide_available <- function(env) {
+  ln <- env_get_optional(env, "lipid_nomenclature")
+  is.list(ln) && is.character(ln$guide) && length(ln$guide) > 0L
+}
+
+#' The class glossary as the report shows it
+#'
+#' Columns and wording of the report's table; "Lipids in this dataset" only
+#' when the payload counted the dataset's lipids (coverage not NULL).
+#'
+#' @param glossary payload$lipid_nomenclature$glossary.
+#' @param coverage payload$lipid_nomenclature$coverage, or NULL.
+#' @return data.frame, or NULL.
+lipid_glossary_display <- function(glossary, coverage = NULL) {
+  if (!is.data.frame(glossary) || nrow(glossary) == 0L) return(NULL)
+  col <- function(n) if (n %in% names(glossary)) as.character(glossary[[n]]) else rep("", nrow(glossary))
+  in_dict <- if ("in_dictionary" %in% names(glossary)) {
+    ifelse(is.na(glossary$in_dictionary), "", ifelse(as.logical(glossary$in_dictionary), "yes", "no"))
+  } else rep("", nrow(glossary))
+  out <- data.frame(Category = col("category"), Class = col("lipid_class"),
+                    `Full name` = col("full_name"), LipidSearch = col("lipidsearch"),
+                    Standing = col("standing"), `In class dictionary` = in_dict,
+                    check.names = FALSE, stringsAsFactors = FALSE)
+  if (!is.null(coverage) && "n_lipids" %in% names(glossary)) {
+    out[["Lipids in this dataset"]] <- as.integer(glossary$n_lipids)
+  }
+  out$Note <- col("note")
+  out
+}
+
+#' UI of the "Lipid Nomenclature Guide" sub-tab
+#'
+#' @param id_prefix Prefix of the output IDs.
+#' @return A bslib nav_panel.
+lipid_guide_panel_ui <- function(id_prefix) {
+  bslib::nav_panel(
+    LIPID_GUIDE_TAB,
+    shiny::div(style = "padding:14px 16px;",
+               shiny::h4(LIPID_GUIDE_TAB, class = "plot-title full"),
+               shiny::uiOutput(paste0(id_prefix, "_body")))
+  )
+}
+
+#' Server side of the "Lipid Nomenclature Guide" sub-tab
+#'
+#' Renders payload$lipid_nomenclature as section 9.4 of the contract says:
+#' the intro, one tab per guide_titles entry in order, then "Lipid classes"
+#' (glossary note, the dataset line, the glossary, the unmatched classes).
+#' Nothing is re-matched or recounted.
+#'
+#' @param output    Shiny output.
+#' @param env       lipidomics_env.
+#' @param id_prefix Prefix used by lipid_guide_panel_ui().
+#' @return invisible(NULL).
+wire_lipid_nomenclature <- function(output, env, id_prefix) {
+  id <- function(s) paste0(id_prefix, "_", s)
+  ln <- env_get_optional(env, "lipid_nomenclature")
+
+  output[[id("body")]] <- shiny::renderUI({
+    if (!lipid_guide_available(env)) {
+      return(shiny::helpText("The Lipid Nomenclature Guide is not in this payload (it was built",
+                             "by a pipeline version without it)."))
+    }
+    titles <- if (is.character(ln$guide_titles)) ln$guide_titles else character(0)
+    keys <- names(titles)[names(titles) %in% names(ln$guide)]
+    tabs <- lapply(keys, function(k) {
+      bslib::nav_panel(titles[[k]], shiny::div(style = "padding:10px 0;", shiny::HTML(ln$guide[[k]])))
+    })
+    tabs <- c(tabs, list(bslib::nav_panel(
+      "Lipid classes",
+      shiny::div(style = "padding:10px 0;",
+                 if (.lipid_str1(ln$glossary_note)) shiny::HTML(ln$glossary_note),
+                 shiny::uiOutput(id("coverage_ui")),
+                 DT::DTOutput(id("glossary")),
+                 shiny::uiOutput(id("unmatched_ui")))
+    )))
+    shiny::tagList(
+      if ("intro" %in% names(ln$guide)) shiny::HTML(ln$guide[["intro"]]),
+      do.call(bslib::navset_tab, c(list(id = id("tabs")), tabs))
+    )
+  })
+
+  cov <- if (is.list(ln) && is.list(ln$coverage)) ln$coverage else NULL
+  output[[id("coverage_ui")]] <- shiny::renderUI({
+    if (is.null(cov)) {
+      return(shiny::helpText("Dataset counts are not shown: the feature annotations of this run",
+                             "have no lipid class column."))
+    }
+    shiny::tags$p(shiny::tags$b("In this dataset: "), sprintf(paste(
+      "of %s analysed lipid features, %s carry one of %s classes of this glossary and %s carry",
+      "a class it has no entry for."),
+      format(cov$n_features, big.mark = ","), format(cov$n_matched, big.mark = ","),
+      format(cov$n_classes_present), format(cov$n_unmatched, big.mark = ",")))
+  })
+  output[[id("glossary")]] <- DT::renderDT({
+    df <- lipid_glossary_display(if (is.list(ln)) ln$glossary, cov)
+    shiny::validate(shiny::need(!is.null(df), "The class glossary is not in this payload."))
+    DT::datatable(df, rownames = FALSE, escape = TRUE, extensions = "Buttons",
+                  caption = "Lipid classes and abbreviations",
+                  options = list(pageLength = 25, dom = "Bfrtip", scrollX = TRUE,
+                                 buttons = list(list(extend = "csv",   filename = "lipid_class_glossary"),
+                                                list(extend = "excel", filename = "lipid_class_glossary"))))
+  }, server = FALSE)
+  output[[id("unmatched_ui")]] <- shiny::renderUI({
+    um <- if (is.list(cov)) cov$unmatched
+    if (!is.data.frame(um) || nrow(um) == 0L) return(NULL)
+    shiny::tagList(
+      shiny::tags$p(shiny::tags$b("Classes of this dataset without a glossary entry."),
+                    "They are listed exactly as annotated; the glossary does not assign them to",
+                    "another class. Unknown is the class of a feature whose name gave none."),
+      DT::DTOutput(id("unmatched"))
+    )
+  })
+  output[[id("unmatched")]] <- DT::renderDT({
+    um <- if (is.list(cov)) cov$unmatched
+    shiny::validate(shiny::need(is.data.frame(um) && nrow(um) > 0, ""))
+    df <- data.frame(`Class as annotated` = as.character(um$lipid_class),
+                     Lipids = as.integer(um$n_lipids), check.names = FALSE)
+    DT::datatable(df, rownames = FALSE, escape = TRUE, options = list(dom = "tp", pageLength = 25))
+  }, server = FALSE)
+
+  invisible(NULL)
 }

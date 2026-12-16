@@ -2258,9 +2258,684 @@ label[for$='_fc_cutoff'] {
     ),  # end tabPanel Metabolomics
     
     # ---------- tab panel 7 - Lipidomics  ----------
-    ## tab panel 6 - Lipidomics
-    # Shown only when data/shiny_payload_lipidomics.rds exists (SHOW_TAB in global.R)
-    if (SHOW_TAB$lipidomics) tabPanel("Lipidomics", "Relevant information has not yet been provided"),
+
+    # Shown only when data/shiny_payload_lipidomics.rds exists (SHOW_TAB in global.R).
+    # A payload that fails validation (LIPID_PAYLOAD_PROBLEMS, global.R) shows
+    # the problems instead of the results.
+    if (SHOW_TAB$lipidomics) tabPanel(
+      "Lipidomics",
+      titlePanel("Lipidomics Analysis"),
+      if (length(LIPID_PAYLOAD_PROBLEMS) > 0) lipid_payload_error_ui(LIPID_PAYLOAD_PROBLEMS) else
+      bslib::navset_pill_list(
+        id     = "lipid_tabs",
+        widths = c(2, 9),
+
+        ## ---- Subtab: Exploratory Analyses ----
+        bslib::nav_panel(
+          "Exploratory Analyses",
+          bslib::navset_tab(
+            id = "lipid_explore_subtab",
+
+            ## ---- Subtab: Data distributions ----
+            bslib::nav_panel(
+              "Data distributions",
+
+              h4("Intensity boxplots (working matrix)", class = "plot-title full"),
+              helpText("Values of expr_long: missing values are left out, not filled."),
+              shiny::uiOutput("lipid_norm_boxplot_controls"),
+              shinycssloaders::withSpinner(
+                plotOutput("lipid_norm_boxplot", height = "550px"),
+                type = 4
+              ),
+
+              h4("Density plot of working-matrix intensities", class = "plot-title full"),
+              shinycssloaders::withSpinner(
+                plotly::plotlyOutput("lipid_density_plot", height = "550px"),
+                type = 4
+              )
+            ),
+
+            ## ---- Subtab: Data structure ----
+            bslib::nav_panel(
+              "Data structure",
+
+              shiny::uiOutput("lipid_pca_view_ui"),
+
+              h4("Sample distance heatmap (stored, as in the report)", class = "plot-title full"),
+              helpText("Euclidean distances over the lipids without missing values,",
+                       "drawn by the pipeline for the selected view."),
+              fluidRow(
+                column(width = 1),
+                column(
+                  width = 10,
+                  shinycssloaders::withSpinner(
+                    plotOutput("lipid_samples_hm_static", height = "700px"),
+                    type = 4
+                  )
+                ),
+                column(width = 1)
+              ),
+              br(), hr(),
+
+              h4("3D PCA", class = "plot-title full"),
+              shinycssloaders::withSpinner(plotly::plotlyOutput("lipid_pca_3d_ui", height = "600px"), type = 4),
+              br(), hr(),
+
+              h4("2D PCA", class = "plot-title full"),
+              fluidRow(
+                column(width = 1),
+                column(
+                  width = 10,
+                  h4("PC1 vs PC2"),
+                  shinycssloaders::withSpinner(
+                    plotlyOutput("lipid_pca_pc1_pc2_plot", width = "100%"),
+                    type = 4
+                  )
+                ),
+                column(width = 1)
+              ),
+              br(),
+
+              fluidRow(
+                column(width = 1),
+                column(
+                  width = 10,
+                  h4("PC1 vs PC3"),
+                  shinycssloaders::withSpinner(
+                    plotlyOutput("lipid_pca_pc1_pc3_plot", width = "100%"),
+                    type = 4
+                  )
+                ),
+                column(width = 1)
+              ),
+
+              br(), hr(),
+
+              h4("Interactive sample distance heatmap (analysed samples, display matrix)",
+                 class = "plot-title full"),
+              uiOutput("lipid_corr_heatmap_note"),
+              fluidRow(
+                column(width = 1),
+                column(
+                  width = 10,
+                  shinycssloaders::withSpinner(
+                    plotlyOutput("lipid_sample_corr_heatmap", height = "700px"),
+                    type = 4
+                  )
+                ),
+                column(width = 1)
+              )
+            ),
+
+            ## ---- Subtab: DE Lipids ----
+            bslib::nav_panel(
+              "DE Lipids",
+              fluidRow(
+                column(
+                  width = 3,
+                  tags$h4("Choose contrast:"),
+                  selectInput("lipid_de_contrast", label = NULL, choices = NULL)
+                ),
+                column(
+                  width = 9,
+                  h4("Volcano plot", class = "plot-title full"),
+                  shinycssloaders::withSpinner(
+                    plotly::plotlyOutput("lipid_volcano_plot", height = "520px"),
+                    type = 4
+                  ),
+                  uiOutput("lipid_de_caption"),
+                  tags$hr(),
+                  h4("MA plot", class = "plot-title full"),
+                  shinycssloaders::withSpinner(
+                    plotly::plotlyOutput("lipid_ma_plot", height = "520px"),
+                    type = 4
+                  )
+                )
+              )
+            )
+          )
+        ),
+
+        ## ---- Subtab: Stats results ----
+        bslib::nav_panel(
+          "Stats results",
+          h4("Summary differential abundance statistics", class = "plot-title full"),
+          tableOutput("lipid_DE_stats"),
+          tags$hr(),
+
+          h4("Methods", class = "plot-title full"),
+          uiOutput("lipid_methods_ui"),
+          tags$hr(),
+
+          h4("Download result tables", class = "plot-title full"),
+          uiOutput("lipid_results_buttons"),
+          tags$hr(),
+
+          h4("Download lipid intensity matrices", class = "plot-title full"),
+          helpText("Tab-separated; first column Name (the lipid ID), then one column per",
+                   "sample. Missing values are written as NA; nothing is filled."),
+          uiOutput("lipid_matrix_dl_ui")
+        ),
+
+        ## ---- Subtab: Clustering ----
+        bslib::nav_panel(
+          "Clustering",
+          bslib::navset_tab(
+            id = "lipid_clustering_subtab",
+
+            ## ---- Subtab: Hierarchical Clustering ----
+            bslib::nav_panel(
+              "Hierarchical Clustering",
+
+              h4("Hierarchical clustering heatmap", class = "plot-title full"),
+              fluidRow(
+                column(width = 1),
+                column(
+                  width = 10,
+                  shinycssloaders::withSpinner(
+                    plotOutput("hc_static_fig_lipid", height = "700px"),
+                    type = 4
+                  )
+                ),
+                column(width = 1)
+              ),
+
+              tags$h4(
+                "Interactive Hierarchical Clustering",
+                class = "plot-title full",
+                style = "text-align:center;margin-top:15px;margin-bottom:10px;"
+              ),
+              tags$hr(),
+
+              fluidRow(
+                column(width = 1),
+                column(
+                  width = 10,
+                  shinycssloaders::withSpinner(
+                    plotly::plotlyOutput("lipid_de_heatmap", height = "700px"),
+                    type = 4, color = "#2c3e50"
+                  )
+                ),
+                column(width = 1)
+              ),
+
+              # ============================================================
+              # HEATMAP-ZOOM MULTI-SELECT (revertible) — Lipidomics HC
+              # ============================================================
+              fluidRow(
+                column(width = 1),
+                column(
+                  width = 10,
+                  div(
+                    style = paste("display:flex; gap:14px; align-items:center;",
+                                  "flex-wrap:wrap; padding:8px 0; margin-top:4px;",
+                                  "border-top:1px solid #eee;"),
+                    uiOutput("lipid_hc_zoom_msg_ui"),
+                    actionButton(
+                      "lipid_hc_zoom_open_btn",
+                      "Open visible lipids in Multi-Lipid Explorer",
+                      icon  = icon("up-right-from-square"),
+                      class = "btn btn-primary btn-sm"
+                    )
+                  )
+                ),
+                column(width = 1)
+              )
+              # ============================================================
+              # END HEATMAP-ZOOM (Lipidomics HC)
+              # ============================================================
+            ),
+
+            ## ---- Subtab: Partition Clustering ----
+            bslib::nav_panel(
+              "Partition Clustering",
+
+              uiOutput("lipid_pc_title_ui"),
+
+              # Static figure from env (gtable)
+              fluidRow(
+                column(width = 1),
+                column(
+                  width = 10,
+                  shinycssloaders::withSpinner(
+                    plotOutput("pc_static_fig_lipid", height = "700px"),
+                    type = 4
+                  )
+                ),
+                column(width = 1)
+              ),
+              tags$hr(),
+
+              selectInput("lipid_pc_cluster_pick", "Choose cluster", choices = NULL, width = "300px"),
+              uiOutput("lipid_pc_cluster_title_ui"),
+              uiOutput("lipid_pc_cluster_note_ui"),
+
+              fluidRow(
+                column(
+                  width = 9,
+                  shinycssloaders::withSpinner(
+                    plotly::plotlyOutput("lipid_pc_heatmap_cluster", height = "700px"),
+                    type = 4, color = "#2c3e50"
+                  )
+                ),
+                column(
+                  width = 3,
+                  shinycssloaders::withSpinner(
+                    plotOutput("lipid_pc_cluster_subgraph", height = "550px"),
+                    type = 4, color = "#2c3e50"
+                  )
+                )
+              ),
+
+              # ============================================================
+              # HEATMAP-ZOOM MULTI-SELECT (revertible) — Lipidomics Partition
+              # ============================================================
+              fluidRow(
+                column(
+                  width = 9,
+                  div(
+                    style = paste("display:flex; gap:14px; align-items:center;",
+                                  "flex-wrap:wrap; padding:8px 0; margin-top:4px;",
+                                  "border-top:1px solid #eee;"),
+                    uiOutput("lipid_pc_zoom_msg_ui"),
+                    actionButton(
+                      "lipid_pc_zoom_open_btn",
+                      "Open visible lipids in Multi-Lipid Explorer",
+                      icon  = icon("up-right-from-square"),
+                      class = "btn btn-primary btn-sm"
+                    )
+                  )
+                )
+              ),
+              # ============================================================
+              # END HEATMAP-ZOOM (Lipidomics Partition)
+              # ============================================================
+
+              uiOutput("lipid_pc_results_title_ui"),
+              div(
+                uiOutput("lipid_dl_results_de_filtered_ui"),
+                style = "margin-bottom: 8px;"
+              )
+            ),
+
+            ## ---- Subtab: Binary Pattern ----
+            bslib::nav_panel(
+              "Binary Pattern",
+              fluidRow(
+                column(4, uiOutput("lipid_bp_pattern_ui"))
+              ),
+              tags$hr(),
+
+              uiOutput("lipid_bp_static_title_ui"),
+              fluidRow(
+                column(width = 1),
+                column(
+                  width = 10,
+                  plotOutput("lipid_bp_static", height = "700px")
+                ),
+                column(width = 1)
+              ),
+              tags$hr(),
+
+              uiOutput("lipid_bp_interactive_title_ui"),
+              fluidRow(
+                column(width = 1),
+                column(
+                  width = 10,
+                  shinycssloaders::withSpinner(
+                    plotly::plotlyOutput("lipid_bp_interactive", height = "700px"),
+                    type = 4
+                  )
+                ),
+                column(width = 1)
+              ),
+
+              # ============================================================
+              # HEATMAP-ZOOM MULTI-SELECT (revertible) — Lipidomics BP
+              # ============================================================
+              fluidRow(
+                column(width = 1),
+                column(
+                  width = 10,
+                  div(
+                    style = paste("display:flex; gap:14px; align-items:center;",
+                                  "flex-wrap:wrap; padding:8px 0; margin-top:4px;",
+                                  "border-top:1px solid #eee;"),
+                    uiOutput("lipid_bp_zoom_msg_ui"),
+                    actionButton(
+                      "lipid_bp_zoom_open_btn",
+                      "Open visible lipids in Multi-Lipid Explorer",
+                      icon  = icon("up-right-from-square"),
+                      class = "btn btn-primary btn-sm"
+                    )
+                  )
+                ),
+                column(width = 1)
+              ),
+              # ============================================================
+              # END HEATMAP-ZOOM (Lipidomics BP)
+              # ============================================================
+
+              tags$hr(),
+
+              uiOutput("lipid_bp_results_title_ui"),
+              div(
+                uiOutput("lipid_dl_results_de_bp_filtered_ui"),
+                style = "margin-bottom: 8px;"
+              )
+            )
+          )
+        ),
+
+        ## ---- Subtab: Lipid Class Analysis (lipidomics only) ----
+        ## Pre-computed lipidomics_env$lipid_class (functions_shiny.R:
+        ## lipid_class_panel_ui / wire_lipid_class; server side in server.R).
+        lipid_class_panel_ui("lipid_cls"),
+
+        ## ---- Subtab: Lipid Nomenclature Guide (lipidomics only) ----
+        ## lipidomics_env$lipid_nomenclature (wire_lipid_nomenclature).
+        lipid_guide_panel_ui("lipid_guide"),
+
+        ## ---- Subtab: Keyword Search ----
+        bslib::nav_panel(
+          "Keyword Search",
+          keyword_search_panel_ui(id_prefix = "lipid_kws")
+        ),
+
+        ## ---- Subtab: Lipid Explorer ----
+        bslib::nav_panel(
+          "Lipid Explorer",
+          fluidRow(
+            column(
+              width = 12,
+
+              tags$label("Select Lipid:", `for` = "lipid_explorer_protein",
+                         style = "font-size: 18px; font-weight: 600; display:block; margin-bottom:5px;"),
+              div(
+                style = "display:flex; gap:8px; align-items:center; flex-wrap:wrap;",
+                htmltools::tagAppendAttributes(
+                  selectizeInput(
+                    inputId  = "lipid_explorer_protein",
+                    label    = NULL,
+                    choices  = NULL,
+                    width    = "500px",
+                    multiple = FALSE,
+                    options  = list(
+                      placeholder = "Type or paste a Lipid ID...",
+                      maxOptions  = 20
+                    )
+                  ),
+                  style = "margin-bottom: 0;"
+                ),
+                actionButton("lipid_explorer_clear_btn", "Clear selection",
+                             icon  = icon("trash"),
+                             class = "btn btn-default btn-sm")
+              ),
+
+              br(),
+
+              uiOutput("lipid_explorer_selected_title"),
+              uiOutput("lipid_explorer_plot_title"),
+
+              tags$hr(style = "margin-top: 5px; margin-bottom: 10px; border-color: #ddd;"),
+
+              conditionalPanel(
+                condition = "input.lipid_explorer_protein != null && input.lipid_explorer_protein != ''",
+                div(
+                  style = "display: flex; justify-content: flex-start; gap: 12px; align-items: flex-start; margin-bottom: 10px;",
+                  # The normalized (working) matrix only: wire_protein_explorer
+                  # sets fixed_scale = "imp1" server-side, so no scale
+                  # selectInput is rendered; the label comes from norm_method.
+                  # align-items: flex-start keeps "Normalization Method:" on
+                  # the same horizontal line as the "Color bars by:" label.
+                  div(
+                    style = "width: 280px;",
+                    tags$label("Normalization Method:",
+                               style = "font-weight: bold; display: block; margin-bottom: 5px;"),
+                    uiOutput("lipid_explorer_norm_text")
+                  ),
+                  selectInput(
+                    inputId  = "lipid_explorer_color_by",
+                    label    = "Color bars by:",
+                    choices  = NULL,
+                    width    = "220px"
+                  )
+                )
+              ),
+
+              br(),
+
+              plotOutput("lipid_explorer_counts_plot", height = "400px"),
+
+              br(),
+
+              conditionalPanel(
+                condition = "input.lipid_explorer_protein != null && input.lipid_explorer_protein != ''",
+                div(
+                  style = "display: flex; justify-content: flex-end; gap: 12px; align-items: center;",
+                  downloadButton("download_lipid_explorer_plot", "Download Plot")
+                )
+              ),
+
+              br(),
+
+              # Expression Data — wide-format table for the single selected lipid
+              conditionalPanel(
+                condition = "input.lipid_explorer_protein != null && input.lipid_explorer_protein != ''",
+                div(
+                  h4("Expression Data", class = "plot-title full"),
+                  DT::DTOutput("lipid_explorer_data_table"),
+                  br(),
+                  div(
+                    style = "display: flex; justify-content: flex-end;",
+                    downloadButton("download_lipid_explorer_data", "Download Data")
+                  )
+                )
+              ),
+
+              br(),
+
+              conditionalPanel(
+                condition = "input.lipid_explorer_protein != null && input.lipid_explorer_protein != ''",
+                div(
+                  h4("Differential Abundance Statistics", class = "plot-title full"),
+
+                  DT::dataTableOutput("lipid_explorer_de_table"),
+                  helpText("Row colours follow the cutoffs below (exploratory). At the run's",
+                           "rule they equal the pipeline's calls, shown in Pipeline call."),
+
+                  div(
+                    style = paste(
+                      "display:flex;",
+                      "justify-content:space-between;",
+                      "align-items:flex-start;",
+                      "margin-top:10px;",
+                      "gap:16px;"
+                    ),
+                    div(
+                      style = "font-size:14px; line-height:1.6;",
+                      uiOutput("lipid_explorer_de_legend_ui")
+                    ),
+                    div(
+                      style = "display:flex; gap:10px; align-items:flex-end; flex:0 0 auto; min-width:280px;",
+                      uiOutput("lipid_explorer_cutoffs_ui")
+                    )
+                  ),
+
+                  tags$hr(),
+
+                  uiOutput("lipid_explorer_annot_title_ui"),
+                  DT::DTOutput("lipid_explorer_annot_dt"),
+                  uiOutput("lipid_explorer_annot_dl_ui"),
+
+                  br(), br()
+                )
+              )
+            )
+          )
+        ),
+
+        ## ---- Subtab: Multi-Lipid Explorer (Lipidomics) ----
+
+        bslib::nav_panel(
+          "Multi-Lipid Explorer",
+          fluidRow(
+            column(
+              width = 12,
+
+              h4("Multi-Lipid Explorer", class = "plot-title full"),
+
+              tags$label("Select lipids (up to 100):", `for` = "lme_genes_input",
+                         style = "font-size:14px; font-weight:600; display:block; margin-top:8px; margin-bottom:5px;"),
+              div(
+                style = paste("display:flex; gap:12px; align-items:center;",
+                              "flex-wrap:wrap;"),
+                div(
+                  style = "flex:1 1 360px; min-width:300px;",
+                  htmltools::tagAppendAttributes(
+                    selectizeInput(
+                      inputId  = "lme_genes_input",
+                      label    = NULL,
+                      choices  = NULL,
+                      multiple = TRUE,
+                      width    = "100%",
+                      options  = list(
+                        placeholder = "Type or paste lipid IDs...",
+                        maxOptions  = 50
+                      )
+                    ),
+                    style = "margin-bottom: 0;"
+                  )
+                ),
+                div(
+                  style = "display:flex; gap:8px;",
+                  actionButton("lme_add_btn",   "Add selected lipids",
+                               icon = icon("plus"),
+                               class = "btn btn-primary btn-sm"),
+                  actionButton("lme_clear_btn", "Clear selection",
+                               icon = icon("trash"),
+                               class = "btn btn-default btn-sm"),
+                  # Compact secondary action — opens a modal with the textarea
+                  actionButton("lme_paste_open", "Paste feature list",
+                               icon  = icon("clipboard-list"),
+                               class = "btn btn-default btn-sm")
+                )
+              ),
+
+              uiOutput("lme_count_ui"),
+              uiOutput("lme_summary_ui"),
+
+              conditionalPanel(
+                condition = "output.lme_has_selection == 'yes'",
+
+                br(),
+
+                # 1. Selected-features hierarchical heatmap — shows ALL
+                #    selected features, not the paginated subset.
+                uiOutput("lme_selected_heatmap_title"),
+                uiOutput("lme_selected_heatmap_msg"),
+                plotly::plotlyOutput("lme_selected_heatmap", height = "520px"),
+
+                br(),
+
+                # 2. Pagination controls
+                uiOutput("lme_pagination_ui"),
+
+                # 3. Expression Profile (current page only)
+                h4("Expression Profile", class = "plot-title full"),
+
+                div(
+                  style = "display:flex; gap:12px; align-items:flex-start; flex-wrap:wrap; margin-bottom:8px;",
+                  # Static normalization display (no dropdown). See the
+                  # single Lipid Explorer for the same pattern + rationale.
+                  # wire_multi_gene_explorer receives fixed_scale = "imp1"
+                  # server-side so no lme_scale selectInput is needed.
+                  # align-items: flex-start keeps "Normalization Method:" on
+                  # the same horizontal line as the "Color bars by:" label.
+                  div(
+                    style = "width: 260px;",
+                    tags$label("Normalization Method:",
+                               style = "font-weight: bold; display: block; margin-bottom: 5px;"),
+                    uiOutput("lme_norm_text")
+                  ),
+                  selectInput("lme_color_by", label = "Color bars by:",
+                              choices = NULL, width = "200px"),
+                  selectInput("lme_sort_by",  label = "Sort by:",
+                              choices  = c("Selection order"                    = "selection",
+                                           "Feature name A–Z"              = "alpha",
+                                           "Significance in selected contrast"  = "significance",
+                                           "linearFC in selected contrast"      = "linearfc"),
+                              selected = "selection",
+                              width    = "260px"),
+                  uiOutput("lme_sort_contrast_ui")
+                ),
+
+                div(
+                  style = "overflow:auto; max-height:1200px; border:1px solid #eee; padding:6px; border-radius:6px;",
+                  plotOutput("lme_plot", height = "auto")
+                ),
+
+                br(),
+
+                div(
+                  style = "display:flex; justify-content:flex-end;",
+                  downloadButton("download_lme_plot", "Download Plot")
+                ),
+
+                br(),
+
+                # 4. Expression Data (current page only)
+                h4("Expression Data", class = "plot-title full"),
+
+                DT::DTOutput("lme_data_table"),
+
+                br(),
+
+                div(
+                  style = "display:flex; justify-content:flex-end;",
+                  downloadButton("download_lme_table", "Download Data")
+                ),
+
+                br(),
+
+                # 5. Differential Expression Statistics (current page only)
+                h4("Differential Abundance Statistics", class = "plot-title full"),
+
+                uiOutput("lme_de_contrast_ui"),
+
+                DT::dataTableOutput("lme_de_table"),
+                helpText("Row colours follow the cutoffs below (exploratory). At the run's",
+                         "rule they equal the pipeline's calls, shown in Pipeline call."),
+
+                div(
+                  style = paste("display:flex;", "justify-content:space-between;",
+                                "align-items:flex-start;", "margin-top:10px;",
+                                "gap:16px;"),
+                  div(
+                    style = "font-size:14px; line-height:1.6;",
+                    uiOutput("lme_de_legend_ui")
+                  ),
+                  div(
+                    style = "display:flex; gap:10px; align-items:flex-end; flex:0 0 auto; min-width:280px;",
+                    uiOutput("lme_de_cutoffs_ui")
+                  )
+                ),
+
+                br(),
+
+                # 6. Annotation (full current selection)
+                uiOutput("lme_annot_title_ui"),
+                DT::DTOutput("lme_annot_dt"),
+                uiOutput("lme_annot_dl_ui"),
+
+                br()
+              )
+            )
+          )
+        )
+
+      )  # end navset_pill_list Lipidomics
+    ),  # end tabPanel Lipidomics
     
     # ---------- tab panel 8 - MultiOmics  ----------
     ## tab panel 7 - MultiOmics
