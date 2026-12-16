@@ -244,16 +244,26 @@ check("[session] chain saturation not run: says so in every selection", {
   })
   grepl("not run", out)
 })
-check("[session] two sessions are independent", {
-  out <- list()
+# testServer() cannot be nested, so sessions run one after another: a fresh
+# session must start from the same state whatever an earlier session selected.
+# Truly simultaneous sessions are covered by the manual two-browser-tab check.
+fresh_fignote <- function() {
+  out <- NULL
+  shiny::testServer(srv, {
+    out <<- as.character(output$cls_abundance_fignote$html)
+  })
+  out
+}
+check("[session] a new session is not affected by an earlier one", {
+  before <- fresh_fignote()
+  earlier <- NULL
   shiny::testServer(srv, {
     session$setInputs(cls_contrast = "C_vs_A")
-    shiny::testServer(srv, {
-      out$inner <<- as.character(output$cls_abundance_fignote$html)
-    })
-    out$outer <<- plot_state(output$cls_abundance_plot)
+    earlier <<- plot_state(output$cls_abundance_plot)
   })
-  grepl("All groups", out$inner) && grepl("no figure for this contrast", out$outer)
+  after <- fresh_fignote()
+  grepl("no figure for this contrast", earlier) && identical(before, after) &&
+    grepl("All groups", after)
 })
 check("[session] guide renders the coverage line", {
   out <- NULL

@@ -70,7 +70,10 @@ make_lipid_payload <- function(seed = 42) {
       check.names = FALSE, stringsAsFactors = FALSE)
     de_stats$pass_any_contrast <- pmax(de_stats$pass.B_vs_A, de_stats$pass.C_vs_A, na.rm = TRUE)
 
-    fig <- function(name) list(plot = name, width = 6, height = 4)
+    # A real (empty) ggplot titled with its name, so the session tests draw it
+    # on the device rather than printing a placeholder string.
+    fig <- function(name) list(plot = ggplot2::ggplot() + ggplot2::labs(title = name),
+                               width = 6, height = 4)
     list(
       payload_version = "2.0",
       payload_source  = "lipidomics",
