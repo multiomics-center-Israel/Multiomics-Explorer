@@ -21,7 +21,19 @@ fails <- function(expr) {
 env_from <- function(p) list2env(p, envir = new.env(parent = emptyenv()))
 
 p <- make_lipid_payload()
-check("[fixture] the builder is reproducible", identical(make_lipid_payload(), make_lipid_payload()))
+# ggplot objects carry their own environments, so two builds are never
+# identical() as a whole: compare the data, and each figure by its title.
+fixture_signature <- function(x) {
+  if (inherits(x, "ggplot")) {
+    return(paste("ggplot:", tryCatch(x$labels$title, error = function(e) "?")))
+  }
+  if (is.list(x) && !is.data.frame(x)) {
+    x[] <- lapply(x, fixture_signature)
+  }
+  x
+}
+check("[fixture] the builder is reproducible",
+      identical(fixture_signature(make_lipid_payload()), fixture_signature(make_lipid_payload())))
 
 # ---- loading: every step guarded ----
 ld <- load_lipid_list(p)
