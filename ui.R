@@ -2418,13 +2418,16 @@ label[for$='_fc_cutoff'] {
         ),
 
         ## ---- Subtab: Clustering ----
-        bslib::nav_panel(
+        ## Lipidomics only: the tab and each clustering sub-tab are shown only
+        ## when the payload holds those results (SHOW_LIPID_CLUST, global.R);
+        ## a NULL item is dropped by bslib.
+        if (SHOW_LIPID_CLUST$any) bslib::nav_panel(
           "Clustering",
           bslib::navset_tab(
             id = "lipid_clustering_subtab",
 
             ## ---- Subtab: Hierarchical Clustering ----
-            bslib::nav_panel(
+            if (SHOW_LIPID_CLUST$hc) bslib::nav_panel(
               "Hierarchical Clustering",
 
               h4("Hierarchical clustering heatmap", class = "plot-title full"),
@@ -2487,7 +2490,7 @@ label[for$='_fc_cutoff'] {
             ),
 
             ## ---- Subtab: Partition Clustering ----
-            bslib::nav_panel(
+            if (SHOW_LIPID_CLUST$pc) bslib::nav_panel(
               "Partition Clustering",
 
               uiOutput("lipid_pc_title_ui"),
@@ -2559,7 +2562,7 @@ label[for$='_fc_cutoff'] {
             ),
 
             ## ---- Subtab: Binary Pattern ----
-            bslib::nav_panel(
+            if (SHOW_LIPID_CLUST$bp) bslib::nav_panel(
               "Binary Pattern",
               fluidRow(
                 column(4, uiOutput("lipid_bp_pattern_ui"))

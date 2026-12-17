@@ -313,6 +313,18 @@ if (file.exists(rds_path_lipidomics)) {
   }
 }
 
+# Lipidomics Clustering sub-tabs (ui.R): each is shown only when the payload
+# holds that clustering's results; with none, the Clustering tab is hidden.
+SHOW_LIPID_CLUST <- list(hc = FALSE, pc = FALSE, bp = FALSE, any = FALSE)
+if (isTRUE(SHOW_TAB$lipidomics) && length(LIPID_PAYLOAD_PROBLEMS) == 0) {
+  SHOW_LIPID_CLUST <- lipid_clustering_visibility(lipidomics_env)
+  .lipid_clust_shown <- c(hc = "Hierarchical", pc = "Partition", bp = "Binary Pattern")[
+    unlist(SHOW_LIPID_CLUST[c("hc", "pc", "bp")])]
+  message("Lipidomics clustering sub-tabs: ", if (length(.lipid_clust_shown))
+    paste(.lipid_clust_shown, collapse = ", ") else "none (Clustering tab hidden)")
+  rm(.lipid_clust_shown)
+}
+
 # ---------- tab panel 8 - MultiOmics ----------
 
 multi_matching_path <- file.path("data", "Matching_genes_proteins.txt")
