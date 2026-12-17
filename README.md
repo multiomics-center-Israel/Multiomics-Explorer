@@ -303,6 +303,10 @@ shiny_payload_multiomics.rds
   the sub-tab is hidden and the rest of the Metabolomics tab works as usual. The
   ORA and GSEA plots are drawn from the result tables; stored plot objects in the
   payload are not needed.
+  When the payload also carries `mummichog_results_xlsx` (the pipeline's
+  all-contrast Excel workbook, as raw bytes), a "Download all Mummichog results
+  (Excel)" button appears under the sub-tab's heading; without it (older
+  payloads, or `NULL`) there is no button and nothing else changes.
 - **MultiOmics:** when **at least two** of the four individual payloads exist.
   `shiny_payload_multiomics.rds` is not required and is not counted.
 

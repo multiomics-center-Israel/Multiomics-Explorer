@@ -219,6 +219,7 @@ without them is not meaningful and its views may fail.
 | `feature_annot` | Annotation tables and Keyword Search. data.frame; **rownames = the feature IDs used in the expression matrices**; columns = annotation fields. May be missing or have zero columns |
 | `enrichment` | Enrichment sub-tab. Requires `available = TRUE` and a `manifest` with `analysis`, `database`, `group`, `item`, `status`, `n_significant` |
 | `mummichog` | Mummichog sub-tab (Metabolomics); one entry per contrast with result tables |
+| `mummichog_results_xlsx` | "Download all Mummichog results (Excel)" button in the Mummichog sub-tab. Non-empty raw bytes of the pipeline's all-contrast workbook, written verbatim; `NULL` or absent → no button |
 | `color`, `shape`, `group` | Pre-set design aesthetics (validated against `sample_meta`; inferred when absent) |
 | `fc_cutoff`, `norm_method`, `chosen_norm` | Display defaults and labels |
 
