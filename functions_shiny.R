@@ -10422,6 +10422,31 @@ mummichog_dl_filename <- function(contrast, kind, ext) {
   sprintf("mummichog_%s_%s.%s", ctx, kind, ext)
 }
 
+#' The all-contrast Mummichog workbook (optional payload field
+#' `mummichog_results_xlsx`): the pipeline's .xlsx file embedded as raw bytes,
+#' NULL when that run wrote no workbook, absent in older payloads. Returns
+#' list(bytes, problem): `bytes` is the raw vector only when it is non-empty raw
+#' bytes (else NULL: no download button); `problem` names an unexpected value
+#' (empty raw vector or another class), NULL otherwise. Never errors. The same
+#' result decides the button and feeds the download.
+#' @noRd
+mummichog_results_xlsx_status <- function(env) {
+  fld <- "mummichog_results_xlsx"
+  if (!is.environment(env) || !exists(fld, envir = env, inherits = FALSE))
+    return(list(bytes = NULL, problem = NULL))
+  x <- get(fld, envir = env, inherits = FALSE)
+  if (is.null(x)) return(list(bytes = NULL, problem = NULL))
+  if (is.raw(x) && length(x) > 0L) return(list(bytes = x, problem = NULL))
+  list(bytes = NULL, problem = if (is.raw(x))
+    sprintf("%s is an empty raw vector; expected the bytes of an .xlsx file.", fld) else
+    sprintf("%s has unexpected class [%s]; expected raw bytes of an .xlsx file.",
+            fld, paste(class(x), collapse = "/")))
+}
+
+#' Fixed file name of the all-contrast workbook (never the selected contrast).
+#' @noRd
+MUMMICHOG_ALL_RESULTS_FILENAME <- mummichog_dl_filename("all_contrasts", "results", "xlsx")
+
 # ---- significance highlighting (display only; values untouched) ----
 #' Numeric column of `df` (NA vector when absent / non-numeric).
 #' @noRd
@@ -11484,6 +11509,8 @@ mummichog_panel_ui <- function(id_prefix) {
     shiny::div(
       style = "padding:14px 16px; max-width:1100px;",
       shiny::h4("Mummichog", class = "plot-title full"),
+      # All-contrast results workbook (optional payload field); empty when absent.
+      shiny::uiOutput(id("all_results_ui")),
       shiny::uiOutput(id("availability_ui")),
       shiny::uiOutput(id("contrast_ui")),
       shiny::uiOutput(id("content_ui"))
@@ -11551,6 +11578,34 @@ wire_mummichog <- function(session, input, output, env, id_prefix,
       mummichog_plot_spec("ora", p$ora_table, p$p_cutoff, p$title, p$subtitle) }),
     gsea = shiny::reactive({ p <- parts_r(); if (is.null(p)) NULL else
       mummichog_plot_spec("gsea", p$gsea_table, p$p_cutoff, p$title, p$subtitle) }))
+
+  # ---- all-contrast results workbook (payload$mummichog_results_xlsx) ----
+  # Checked once here (payloads are static), so a problem is logged once per
+  # session, not on every UI update. The button and the download use the same
+  # bytes: the original workbook, written verbatim, independent of the selected
+  # contrast, inner tab, pathway selection or table filters.
+  all_xlsx <- mummichog_results_xlsx_status(env)
+  if (!is.null(all_xlsx$problem)) message("Mummichog all-results download: ", all_xlsx$problem)
+  output[[id("all_results_ui")]] <- shiny::renderUI({
+    if (is.null(all_xlsx$bytes)) return(NULL)
+    shiny::div(
+      style = "display:flex; align-items:center; gap:12px; margin:4px 0 12px 0;",
+      shiny::downloadButton(paste0("download_", id_prefix, "_all_results"),
+                            "Download all Mummichog results (Excel)"),
+      shiny::span("Includes all contrasts, ORA, GSEA and summary results.",
+                  style = "color:#666; font-size:13px;"))
+  })
+  output[[paste0("download_", id_prefix, "_all_results")]] <- shiny::downloadHandler(
+    filename = function() MUMMICHOG_ALL_RESULTS_FILENAME,
+    content  = function(file) {
+      if (is.null(all_xlsx$bytes)) {
+        msg <- if (is.null(all_xlsx$problem)) "mummichog_results_xlsx not available." else
+          all_xlsx$problem
+        shiny::showNotification(msg, type = "error", duration = 8)
+        stop(msg)
+      }
+      writeBin(all_xlsx$bytes, file)
+    })
 
   output[[id("availability_ui")]] <- shiny::renderUI({
     if (length(contrasts)) return(NULL)
