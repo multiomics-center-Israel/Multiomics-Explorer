@@ -16,7 +16,9 @@ app_server <- function(input, output, session) {
     "prot_de_volcano", "prot_de_ma",
     "prot_clust_hc",   "prot_clust_pc",   "prot_clust_bp",
     "metab_de_volcano","metab_de_ma",
-    "metab_clust_hc",  "metab_clust_pc",  "metab_clust_bp"
+    "metab_clust_hc",  "metab_clust_pc",  "metab_clust_bp",
+    "lipid_de_volcano","lipid_de_ma",
+    "lipid_clust_hc",  "lipid_clust_pc",  "lipid_clust_bp"
   )
   session$userData$plotlyShinyEventIDs <- unique(c(
     session$userData$plotlyShinyEventIDs,
@@ -27,7 +29,8 @@ app_server <- function(input, output, session) {
   plotly_selected_sources <- c(
     "rna_de_volcano",   "rna_de_ma",
     "prot_de_volcano",  "prot_de_ma",
-    "metab_de_volcano", "metab_de_ma"
+    "metab_de_volcano", "metab_de_ma",
+    "lipid_de_volcano", "lipid_de_ma"
   )
   session$userData$plotlyShinyEventIDs <- unique(c(
     session$userData$plotlyShinyEventIDs,
@@ -558,7 +561,7 @@ app_server <- function(input, output, session) {
     as.character(prepped$rn)
   })
 
-  # Pre-register plotly_relayout for all clustering sources (RNA + prot + metab)
+  # Pre-register plotly_relayout for all clustering sources (RNA + prot + metab + lipid)
   # to suppress the "event-not-registered" warning at startup.
   session$userData$plotlyShinyEventIDs <- unique(c(
     session$userData$plotlyShinyEventIDs,
@@ -570,7 +573,10 @@ app_server <- function(input, output, session) {
     "plotly_relayout-prot_clust_bp",
     "plotly_relayout-metab_clust_hc",
     "plotly_relayout-metab_clust_pc",
-    "plotly_relayout-metab_clust_bp"
+    "plotly_relayout-metab_clust_bp",
+    "plotly_relayout-lipid_clust_hc",
+    "plotly_relayout-lipid_clust_pc",
+    "plotly_relayout-lipid_clust_bp"
   ))
 
   wire_heatmap_zoom_to_multi_gene_explorer(
@@ -1450,8 +1456,536 @@ app_server <- function(input, output, session) {
 
 
   # ---------- tab panel 7 - Lipidomics ----------
-  # (No server logic yet — placeholder in UI)
-  
+  # Displays the pipeline's results from lipidomics_env (global.R). Nothing
+  # statistical is recomputed: volcano / MA colours and the Explorer's default
+  # highlight are the pipeline's calls (de_stats pass.<contrast>). Wired only
+  # when the tab shows results: no payload, or one that failed validation
+  # (LIPID_PAYLOAD_PROBLEMS), wires nothing.
+  if (isTRUE(SHOW_TAB$lipidomics) && length(LIPID_PAYLOAD_PROBLEMS) == 0) {
+
+    lipid_int_lab    <- lipid_intensity_label(lipidomics_env)
+    lipid_long_issue <- lipid_expr_long_problem(lipidomics_env)
+    lipid_de_st      <- lipid_de_status(lipidomics_env)
+
+    ## ---- Subtab: Exploratory Analyses > Data distributions ----
+    # From expr_long (the working matrix before the display fill, NA kept).
+
+    output$lipid_norm_boxplot_controls <- shiny::renderUI({
+      shiny::validate(shiny::need(is.null(lipid_long_issue), lipid_long_issue))
+      expr_long <- get("expr_long", envir = lipidomics_env, inherits = FALSE)
+      color_var <- normalize_opt_var(env_get_optional(lipidomics_env, "color", ""))
+      shiny::validate(
+        shiny::need(!is.null(color_var) && color_var %in% colnames(expr_long),
+                    paste0("expr_long is missing the colour column: ", color_var))
+      )
+      shape_var <- normalize_opt_var(env_get_optional(lipidomics_env, "shape", ""))
+      build_norm_boxplot_controls(expr_long, color_var, shape_var,
+                                  color_by_input_id = "lipid_norm_boxplot_color_by")
+    })
+
+    output$lipid_norm_boxplot <- shiny::renderPlot({
+      shiny::validate(shiny::need(is.null(lipid_long_issue), lipid_long_issue))
+      expr_long <- get("expr_long", envir = lipidomics_env, inherits = FALSE)
+      color_var <- normalize_opt_var(env_get_optional(lipidomics_env, "color", ""))
+      shiny::validate(
+        shiny::need(all(c("SampleID", "value") %in% colnames(expr_long)),
+                    "expr_long must contain SampleID and value columns."),
+        shiny::need(!is.null(color_var) && color_var %in% colnames(expr_long),
+                    paste0("expr_long is missing the colour column: ", color_var))
+      )
+      map_var <- color_var
+      if (!is.null(input$lipid_norm_boxplot_color_by) &&
+          input$lipid_norm_boxplot_color_by %in% colnames(expr_long)) {
+        map_var <- input$lipid_norm_boxplot_color_by
+      }
+      build_norm_boxplot_static(expr_long, map_var, y_label = lipid_int_lab)
+    }, res = 110)
+
+    output$lipid_density_plot <- plotly::renderPlotly({
+      shiny::validate(shiny::need(is.null(lipid_long_issue), lipid_long_issue))
+      expr_long <- get("expr_long", envir = lipidomics_env, inherits = FALSE)
+      dens_df <- compute_density_df(expr_long, sample_col = "SampleID", value_col = "value")
+      shiny::validate(shiny::need(!is.null(dens_df) && nrow(dens_df) > 0,
+                                  "Not enough data to compute densities."))
+      build_density_plotly(dens_df)
+    }) |> shiny::bindCache("lipid_density_static")
+
+    ## ---- Subtab: Exploratory Analyses > Data structure ----
+    # Two views: the analysed samples (the payload's canonical PCA keys) and,
+    # when the run had QC / pool samples, every sample (qc_all_samples, a
+    # separate fit in its own environment). The view changes only the outputs
+    # of this sub-tab: DE, class analysis, clustering, the Explorers and the
+    # downloads read lipidomics_env alone.
+    lipid_qc_env  <- lipid_qc_view_env(lipidomics_env)
+    lipid_qc_note <- lipid_qc_view_problem(lipidomics_env)
+
+    output$lipid_pca_view_ui <- shiny::renderUI({
+      if (is.null(lipid_qc_env)) {
+        return(if (!is.null(lipid_qc_note)) shiny::helpText(lipid_qc_note))
+      }
+      shiny::tagList(
+        shiny::radioButtons("lipid_pca_view", label = NULL, inline = TRUE,
+                            choices = c("Analysed samples" = "analysed",
+                                        "All samples incl. QC & pools" = "all"),
+                            selected = "analysed"),
+        shiny::helpText("The two views are separate fits: their PC axes and percentages",
+                        "of variance are not comparable. The view changes this sub-tab only.")
+      )
+    })
+
+    lipid_view <- shiny::reactive({
+      if (!is.null(lipid_qc_env) && identical(input$lipid_pca_view, "all")) "all" else "analysed"
+    })
+    lipid_view_env <- function(view) if (identical(view, "all")) lipid_qc_env else lipidomics_env
+
+    output$lipid_samples_hm_static <- shiny::renderPlot({
+      lipid_draw_pheatmap(env_get_optional(lipid_view_env(lipid_view()), "samples_hm"))
+    })
+
+    output$lipid_pca_3d_ui <- plotly::renderPlotly({
+      p <- env_get_optional(lipid_view_env(lipid_view()), "pca_3d")
+      shiny::validate(shiny::need(!is.null(p), "3D PCA not available for this view."))
+      p
+    }) |> shiny::bindCache(lipid_view(), "lipid_pca_3d")
+
+    # pca_object is NULL in the payload when the QC view was not built.
+    lipid_pca_plot <- function(pc_x, pc_y) {
+      e <- lipid_view_env(lipid_view())
+      shiny::validate(shiny::need(!is.null(env_get_optional(e, "pca_object")),
+                                  "PCA not available for this view."))
+      make_pca_plotly(e, pc_x, pc_y)
+    }
+    output$lipid_pca_pc1_pc2_plot <- plotly::renderPlotly(lipid_pca_plot(1, 2)) |>
+      shiny::bindCache(lipid_view(), "lipid_pca_12")
+
+    output$lipid_pca_pc1_pc3_plot <- plotly::renderPlotly(lipid_pca_plot(1, 3)) |>
+      shiny::bindCache(lipid_view(), "lipid_pca_13")
+
+    # Interactive heatmap: analysed samples only (the payload has no expression
+    # matrix of every sample).
+    output$lipid_corr_heatmap_note <- shiny::renderUI(lipid_interactive_heatmap_note(lipidomics_env))
+    output$lipid_sample_corr_heatmap <- plotly::renderPlotly({
+      shiny::validate(shiny::need(identical(lipid_view(), "analysed"),
+        "The interactive heatmap covers the analysed samples only; see the stored heatmap above."))
+      make_sample_corr_plotly(lipidomics_env)
+    }) |> shiny::bindCache(lipid_view(), "lipid_corr_heatmap")
+
+    ## ---- Subtab: Exploratory Analyses > DE Lipids ----
+
+    observe({
+      update_de_contrast_choices_from_env(session, lipidomics_env, "lipid_de_contrast")
+    })
+
+    output$lipid_volcano_plot <- plotly::renderPlotly({
+      shiny::validate(shiny::need(isTRUE(lipid_de_st$ok), lipid_de_st$msg))
+      req(input$lipid_de_contrast)
+      plot_volcano_plotly_from_env(lipidomics_env, input$lipid_de_contrast,
+                                   backend = "pipeline", source_id = "lipid_de_volcano")
+    }) |> shiny::bindCache(input$lipid_de_contrast, "lipid_volcano")
+
+    lipid_ma_ax <- lipid_ma_axis(lipidomics_env)
+    output$lipid_ma_plot <- plotly::renderPlotly({
+      shiny::validate(shiny::need(isTRUE(lipid_de_st$ok), lipid_de_st$msg),
+                      shiny::need(isTRUE(lipid_ma_ax$valid), lipid_ma_ax$reason))
+      req(input$lipid_de_contrast)
+      plot_ma_plotly_from_env(lipidomics_env, input$lipid_de_contrast,
+                              backend = "pipeline", source_id = "lipid_de_ma",
+                              x_title = lipid_ma_ax$x_title, x_type = "linear",
+                              x_hover = lipid_ma_ax$x_hover)
+    }) |> shiny::bindCache(input$lipid_de_contrast, "lipid_ma")
+
+    output$lipid_de_caption <- shiny::renderUI(
+      lipid_de_caption_ui(lipidomics_env, input$lipid_de_contrast))
+
+    ## ---- Subtab: Stats results ----
+    # The Excel workbooks and the filtered input matrix (expr_raw) use the
+    # shared handlers. The working-matrix downloads are rebuilt from expr_long
+    # (NA kept, no display fill) below, so the shared DE-matrix handler is off.
+
+    wire_stats_results(
+      output   = output,
+      env      = lipidomics_env,
+      data_dir = "data/Lipidomics",
+      id_prefix = "Lipidomics",
+
+      obj_de_stats = "de_summary",
+      obj_de_mat   = "de_expr_norm",
+
+      obj_all_mats = list(raw = "expr_raw"),
+
+      out_de_table_id         = "lipid_DE_stats",
+      out_results_buttons_id  = "lipid_results_buttons",
+      btn_results_all_id      = "lipid_dl_results_all",
+      btn_results_de_id       = "lipid_dl_results_de",
+
+      dl_all_mat_btn_ids = list(raw = "lipid_dl_raw_all_txt"),
+      dl_de_mat_btn_id   = NULL,
+
+      label_results_all = "Result tables - All lipids",
+      label_results_de  = "Result tables - DE lipids",
+
+      file_label_all  = "lipids",
+      file_label_de   = "lipids",
+      obj_results_all = "all_final_xlsx",
+      obj_results_de  = "de_final_xlsx"
+    )
+
+    # The shared helper tests existence only, but the lipid payload always
+    # carries these keys, NULL when DE did not run or no workbook was
+    # attached. Replace its button and summary renders so the tab says
+    # "not available" instead of offering downloads that always fail.
+    output$lipid_results_buttons <- shiny::renderUI({
+      one <- function(obj, id, label) {
+        if (is.raw(env_get_optional(lipidomics_env, obj))) {
+          shiny::div(style = "margin-bottom:8px;",
+                     shiny::downloadButton(id, label = label, class = "btn btn-success btn-sm",
+                                           style = "margin:4px;"))
+        } else {
+          shiny::tags$p(paste0(label, ": not available in this payload."),
+                        style = "color:#888;")
+        }
+      }
+      shiny::tagList(
+        one("all_final_xlsx", "lipid_dl_results_all", "Result tables - All lipids"),
+        one("de_final_xlsx",  "lipid_dl_results_de",  "Result tables - DE lipids")
+      )
+    })
+
+    output$lipid_DE_stats <- shiny::renderTable({
+      shiny::validate(shiny::need(isTRUE(lipid_de_st$ran), lipid_de_st$msg))
+      ds <- env_get_optional(lipidomics_env, "de_summary")
+      shiny::validate(shiny::need(is.data.frame(ds) && nrow(ds) > 0,
+                                  "DE summary not available in this payload."))
+      ds
+    }, striped = TRUE, hover = TRUE, bordered = TRUE, rownames = TRUE)
+
+    lipid_dl_contrasts <- if (isTRUE(lipid_de_st$ok)) lipid_de_st$contrasts else character(0)
+
+    output$lipid_matrix_dl_ui <- shiny::renderUI({
+      btn <- function(id, label) {
+        shiny::div(style = "margin-bottom: 8px;",
+                   shiny::downloadButton(id, label, class = "btn btn-success btn-sm",
+                                         style = "margin:4px;"))
+      }
+      shiny::tagList(
+        btn("lipid_dl_raw_all_txt", lipid_raw_matrix_label(lipidomics_env)),
+        if (!is.null(lipid_long_issue)) {
+          shiny::helpText("Working-matrix downloads are not available:", lipid_long_issue)
+        } else shiny::tagList(
+          btn("lipid_dl_work_all_txt", paste0("Working matrix – all lipids: ", lipid_int_lab)),
+          if (length(lipid_dl_contrasts) == 0) {
+            shiny::helpText(.lipid_or(lipid_de_st$msg, "No contrast to download."))
+          } else shiny::tagList(
+            shiny::selectInput("lipid_dl_contrast", "Significant lipids of contrast:",
+                               choices = stats::setNames(lipid_dl_contrasts,
+                                                         mummichog_contrast_label(lipid_dl_contrasts)),
+                               width = "320px"),
+            shiny::uiOutput("lipid_dl_sig_ui")
+          )
+        )
+      )
+    })
+
+    lipid_dl_ct <- shiny::reactive({
+      ct <- input$lipid_dl_contrast
+      if (is.null(ct) || !ct %in% lipid_dl_contrasts) NULL else ct
+    })
+
+    output$lipid_dl_sig_ui <- shiny::renderUI({
+      ct <- shiny::req(lipid_dl_ct())
+      n <- length(lipid_sig_ids(lipidomics_env, ct))
+      if (n == 0) {
+        return(shiny::helpText(sprintf(
+          "No lipid is significant in %s under the run's rule, so there is no matrix to download.",
+          mummichog_contrast_label(ct))))
+      }
+      shiny::div(style = "margin-bottom: 8px;",
+                 shiny::downloadButton("lipid_dl_sig_txt",
+                                       sprintf("Working matrix – %d significant lipid(s) in %s: %s",
+                                               n, mummichog_contrast_label(ct), lipid_int_lab),
+                                       class = "btn btn-success btn-sm", style = "margin:4px;"))
+    })
+
+    # A matrix that cannot be rebuilt exactly (missing or duplicated expr_long
+    # records) is not written; the error is shown instead.
+    lipid_write_or_notify <- function(build, file) {
+      mat <- tryCatch(build(), error = function(e) e)
+      if (inherits(mat, "error")) {
+        shiny::showNotification(conditionMessage(mat), type = "error", duration = 10)
+        stop(conditionMessage(mat), call. = FALSE)
+      }
+      lipid_write_matrix_tsv(mat, file)
+    }
+
+    output$lipid_dl_work_all_txt <- shiny::downloadHandler(
+      filename = function() "Lipidomics_working_matrix_all_lipids.txt",
+      content  = function(file) {
+        en <- get("expr_norm", envir = lipidomics_env, inherits = FALSE)
+        lipid_write_or_notify(function() lipid_long_to_matrix(
+          get("expr_long", envir = lipidomics_env, inherits = FALSE),
+          rownames(en), colnames(en)), file)
+      }
+    )
+
+    output$lipid_dl_sig_txt <- shiny::downloadHandler(
+      filename = function() {
+        paste0("Lipidomics_working_matrix_significant_",
+               gsub("[^A-Za-z0-9_.-]+", "_", .lipid_or(lipid_dl_ct(), "contrast")), ".txt")
+      },
+      content  = function(file) {
+        ct <- lipid_dl_ct()
+        ids <- if (!is.null(ct)) lipid_sig_ids(lipidomics_env, ct)
+        lipid_write_or_notify(function() {
+          if (length(ids) == 0) stop("No lipid is significant in this contrast.", call. = FALSE)
+          lipid_long_to_matrix(get("expr_long", envir = lipidomics_env, inherits = FALSE),
+                               ids, colnames(get("expr_norm", envir = lipidomics_env, inherits = FALSE)))
+        }, file)
+      }
+    )
+
+    output$lipid_methods_ui <- shiny::renderUI(lipid_methods_ui(lipidomics_env))
+
+    ## ---- Subtab: Clustering ----
+
+    output$hc_static_fig_lipid <- shiny::renderPlot({
+      shiny::validate(shiny::need(
+        clust_static_fig_available_env(lipidomics_env, "clust_heatmap_hier_fig"),
+        "Clustering results are not available for this dataset."
+      ))
+      tryCatch({
+        grid::grid.newpage()
+        grid::grid.draw(get("clust_heatmap_hier_fig", envir = lipidomics_env, inherits = FALSE))
+      }, error = function(e) {
+        shiny::validate(shiny::need(FALSE, "Clustering figure could not be rendered."))
+      })
+    }) |> shiny::bindCache("lipid_hc_static")
+
+    output$pc_static_fig_lipid <- shiny::renderPlot({
+      shiny::validate(shiny::need(
+        clust_static_fig_available_env(lipidomics_env, "clust_heatmap_partition_fig"),
+        "Clustering results are not available for this dataset."
+      ))
+      tryCatch({
+        grid::grid.newpage()
+        grid::grid.draw(get("clust_heatmap_partition_fig", envir = lipidomics_env, inherits = FALSE))
+      }, error = function(e) {
+        shiny::validate(shiny::need(FALSE, "Clustering figure could not be rendered."))
+      })
+    }) |> shiny::bindCache("lipid_pc_static")
+
+    lipid_clustering_ctrl <- wire_clustering(
+      session  = session,
+      input    = input,
+      output   = output,
+      env      = lipidomics_env,
+      data_dir = "data/Lipidomics",
+      id = list(
+        heatmap_hc              = "lipid_de_heatmap",
+        pc_title_ui             = "lipid_pc_title_ui",
+        pc_cluster_pick         = "lipid_pc_cluster_pick",
+        pc_cluster_title_ui     = "lipid_pc_cluster_title_ui",
+        pc_cluster_note_ui      = "lipid_pc_cluster_note_ui",
+        pc_heatmap_cluster      = "lipid_pc_heatmap_cluster",
+        pc_cluster_subgraph     = "lipid_pc_cluster_subgraph",
+        pc_results_title_ui     = "lipid_pc_results_title_ui",
+        dl_results_de_ui        = "lipid_dl_results_de_filtered_ui",
+        dl_results_de_btn       = "lipid_dl_results_de_filtered",
+        bp_pattern_ui           = "lipid_bp_pattern_ui",
+        bp_static_title_ui      = "lipid_bp_static_title_ui",
+        bp_interactive_title_ui = "lipid_bp_interactive_title_ui",
+        bp_static               = "lipid_bp_static",
+        bp_interactive          = "lipid_bp_interactive",
+        bp_results_title_ui     = "lipid_bp_results_title_ui",
+        dl_results_de_bp_ui     = "lipid_dl_results_de_bp_filtered_ui",
+        dl_results_de_bp_btn    = "lipid_dl_results_de_bp_filtered"
+      ),
+      source = list(
+        hc = "lipid_clust_hc",
+        pc = "lipid_clust_pc",
+        bp = "lipid_clust_bp"
+      ),
+      label = list(
+        feature        = "lipids",
+        results_de_obj = "de_final_table"
+      )
+    )
+
+    ## ---- Subtab: Lipid Explorer ----
+    # The DE table defaults to the run's own rule (raw or adjusted p, from
+    # de_rule) and, at the default cutoffs, highlights the pipeline's calls.
+    lipid_rule <- env_get_optional(lipidomics_env, "de_rule")
+    lipid_sig_mode0 <- if (is.list(lipid_rule) && identical(lipid_rule$use_adjusted_p, FALSE))
+      "pvalue" else "padj"
+
+    wire_protein_explorer(
+      session            = session,
+      input              = input,
+      output             = output,
+      env                = lipidomics_env,
+      tabs_id            = "lipid_tabs",
+      click_sources      = c("lipid_de_volcano", "lipid_de_ma",
+                             "lipid_clust_hc", "lipid_clust_pc", "lipid_clust_bp"),
+      id_prefix          = "lipid_explorer",
+      explorer_tab_label = "Lipid Explorer",
+      feature_col_name   = "Lipid",
+      # The normalized (working) matrix only, as in Metabolomics.
+      fixed_scale        = "imp1",
+      sig_mode0          = lipid_sig_mode0,
+      pipeline_calls     = TRUE,
+      ylab               = lipid_int_lab
+    )
+
+    output$lipid_explorer_norm_text <- shiny::renderUI({
+      shiny::tags$div(lipid_int_lab, style = "color:#333; font-size:14px; padding-top:2px;")
+    })
+
+    # "Clear selection" button next to the Lipid Explorer selectize.
+    # See gene_explorer_clear_btn comment for why choices must be re-passed.
+    shiny::observeEvent(input$lipid_explorer_clear_btn, {
+      ch <- if (exists("expr_raw", envir = lipidomics_env, inherits = FALSE)) {
+        prepare_id_choices_from_matrix(get("expr_raw", envir = lipidomics_env, inherits = FALSE))
+      } else NULL
+      shiny::updateSelectizeInput(session, "lipid_explorer_protein",
+                                  choices  = ch,
+                                  selected = character(0),
+                                  server   = TRUE)
+    }, ignoreInit = TRUE)
+
+    ## ---- Subtab: Multi-Lipid Explorer ----
+    lme_controller <- wire_multi_gene_explorer(
+      session              = session,
+      input                = input,
+      output               = output,
+      env                  = lipidomics_env,
+      id_prefix            = "lme",
+      max_n                = 100,
+      feature_label        = "lipid",
+      feature_label_plural = "lipids",
+      feature_col_name     = "Lipid",
+      expression_data_mode = "single_matrix",
+      # The pipeline's call per contrast is shown as a column.
+      de_stats_fn          = function(ds, ct, id)
+        get_protein_de_stats_for_table(ds, ct, id, with_pipeline_call = TRUE),
+      scale_choices_fn     = function(env) setNames("imp1", lipid_intensity_label(env)),
+      default_scale        = "imp1",
+      fixed_scale          = "imp1",
+      ylab_log2_fn         = function(env, scale_sel) lipid_intensity_label(env),
+      theme_variant        = "protein",
+      single_tab_label     = "Lipid Explorer",
+      tabs_id              = "lipid_tabs",
+      single_selectize_id  = "lipid_explorer_protein",
+      sig_mode0            = lipid_sig_mode0,
+      pipeline_calls       = TRUE
+    )
+
+    output$lme_norm_text <- shiny::renderUI({
+      shiny::tags$div(lipid_int_lab, style = "color:#333; font-size:14px; padding-top:2px;")
+    })
+
+    ## ---- Subtab: Keyword Search (Lipidomics) ----
+    # Registered after the Explorers (it needs lme_controller; see Metabolomics).
+    wire_keyword_search(
+      session              = session,
+      input                = input,
+      output               = output,
+      env                  = lipidomics_env,
+      id_prefix            = "lipid_kws",
+      feature_label        = "lipid",
+      feature_label_plural = "lipids",
+      feature_col_name     = "Lipid",
+      tabs_id              = "lipid_tabs",
+      single_tab_label     = "Lipid Explorer",
+      single_selectize_id  = "lipid_explorer_protein",
+      multi_tab_label      = "Multi-Lipid Explorer",
+      multi_controller     = lme_controller
+    )
+
+    # Box/lasso multi-selection on Lipidomics volcano + MA
+    wire_multi_select_to_explorer(
+      session                 = session,
+      input                   = input,
+      output                  = output,
+      tabs_id                 = "lipid_tabs",
+      single_tab_label        = "Lipid Explorer",
+      multi_tab_label         = "Multi-Lipid Explorer",
+      single_selectize_id     = "lipid_explorer_protein",
+      single_choices_vec      = if (exists("expr_raw", envir = lipidomics_env, inherits = FALSE))
+                                  prepare_id_choices_from_matrix(
+                                    get("expr_raw", envir = lipidomics_env, inherits = FALSE)
+                                  ) else NULL,
+      mge_controller          = lme_controller,
+      select_sources          = c("lipid_de_volcano", "lipid_de_ma"),
+      id_prefix               = "lme_select",
+      feature_label_singular  = "lipid",
+      feature_label_plural    = "lipids"
+    )
+
+    # Heatmap zoom -> Multi-Lipid Explorer (same pattern as Metabolomics).
+    lipid_hc_zoom_gene_order <- shiny::reactive({
+      if (!exists("de_expr_norm",       envir = lipidomics_env, inherits = FALSE)) return(character(0))
+      if (!exists("clust_heatmap_hier", envir = lipidomics_env, inherits = FALSE)) return(character(0))
+      prepped <- tryCatch(
+        prepare_de_heatmap_inputs(
+          de_expr_norm       = get("de_expr_norm",       envir = lipidomics_env, inherits = FALSE),
+          clust_heatmap_hier = get("clust_heatmap_hier", envir = lipidomics_env, inherits = FALSE)
+        ),
+        error = function(e) NULL
+      )
+      if (is.null(prepped) || is.null(prepped$rn)) return(character(0))
+      as.character(prepped$rn)
+    })
+    wire_heatmap_zoom_to_multi_gene_explorer(
+      session             = session,
+      input               = input,
+      output              = output,
+      source_id           = "lipid_clust_hc",
+      gene_order_reactive = lipid_hc_zoom_gene_order,
+      mge_controller      = lme_controller,
+      tabs_id             = "lipid_tabs",
+      multi_tab_label     = "Multi-Lipid Explorer",
+      id_prefix           = "lipid_hc_zoom",
+      empty_msg           = "Zoom into the heatmap to detect visible lipids."
+    )
+    wire_heatmap_zoom_to_multi_gene_explorer(
+      session             = session,
+      input               = input,
+      output              = output,
+      source_id           = "lipid_clust_pc",
+      gene_order_reactive = lipid_clustering_ctrl$pc_gene_order,
+      mge_controller      = lme_controller,
+      tabs_id             = "lipid_tabs",
+      multi_tab_label     = "Multi-Lipid Explorer",
+      id_prefix           = "lipid_pc_zoom",
+      empty_msg           = "Zoom into the partition heatmap to detect visible lipids."
+    )
+    wire_heatmap_zoom_to_multi_gene_explorer(
+      session             = session,
+      input               = input,
+      output              = output,
+      source_id           = "lipid_clust_bp",
+      gene_order_reactive = lipid_clustering_ctrl$bp_gene_order,
+      mge_controller      = lme_controller,
+      tabs_id             = "lipid_tabs",
+      multi_tab_label     = "Multi-Lipid Explorer",
+      id_prefix           = "lipid_bp_zoom",
+      empty_msg           = "Zoom into the binary pattern heatmap to detect visible lipids."
+    )
+
+
+    ## ---- Subtab: Lipid Class Analysis ----
+    # The guide links in the class notes set lipid_open_guide (the app's usual
+    # Shiny.setInputValue link pattern); they open the guide sub-tab.
+    lipid_guide_link <- if (lipid_guide_available(lipidomics_env)) "lipid_open_guide" else NULL
+    wire_lipid_class(session, input, output, lipidomics_env, id_prefix = "lipid_cls",
+                     link_input = lipid_guide_link)
+    shiny::observeEvent(input$lipid_open_guide, {
+      bslib::nav_select(id = "lipid_tabs", selected = LIPID_GUIDE_TAB)
+    }, ignoreInit = TRUE)
+
+    ## ---- Subtab: Lipid Nomenclature Guide ----
+    wire_lipid_nomenclature(output, lipidomics_env, id_prefix = "lipid_guide")
+  }
+
   # ---------- tab panel 8 - MultiOmics ----------
 
   # Show an info message when multiomics matching data is not usable.
