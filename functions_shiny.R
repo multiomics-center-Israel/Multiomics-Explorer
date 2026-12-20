@@ -12925,7 +12925,9 @@ wire_lipid_class <- function(session, input, output, env, id_prefix, link_input 
     html <- lipid_note_html(lc, key, link_input)
     if (is.null(html)) return(NULL)
     shiny::tags$details(style = "margin:6px 0 10px;",
-                        shiny::tags$summary("About this analysis"),
+                        shiny::tags$summary(
+                          style = "color:#1d5fbf; text-decoration:underline; cursor:pointer;",
+                          shiny::icon("circle-info"), " About this analysis"),
                         shiny::HTML(html))
   }
 
