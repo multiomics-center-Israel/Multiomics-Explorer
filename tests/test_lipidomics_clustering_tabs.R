@@ -243,7 +243,14 @@ other_blocks <- function(file) {
   # The RNA-seq, Proteomics and Metabolomics parts of ui.R (everything before
   # the Lipidomics tab) must be byte-identical to the main branch's.
   x <- readLines(file, warn = FALSE)
-  x[seq_len(grep("if (SHOW_TAB$lipidomics) tabPanel(", x, fixed = TRUE)[1] - 1)]
+  x <- x[seq_len(grep("if (SHOW_TAB$lipidomics) tabPanel(", x, fixed = TRUE)[1] - 1)]
+  # Except the RNA-seq and Proteomics "Data structure" sub-tabs (the first two
+  # in ui.R), changed on purpose by the before/after batch-correction tabs and
+  # covered by tests/test_batch_corrected_qc.R. Metabolomics is compared whole.
+  ds  <- grep("## ---- Subtab: Data structure ----", x, fixed = TRUE)
+  sub <- grep("## ---- Subtab: ", x, fixed = TRUE)
+  drop <- unlist(lapply(utils::head(ds, 2), function(i) i:(min(sub[sub > i]) - 1)))
+  if (length(drop)) x[-drop] else x
 }
 main_ui <- tryCatch(suppressWarnings(system2("git", c("show", "main:ui.R"), stdout = TRUE, stderr = FALSE)),
                     error = function(e) NULL)
