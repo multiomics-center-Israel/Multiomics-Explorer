@@ -252,15 +252,16 @@ label[for$='_fc_cutoff'] {
               "Data structure",
               
               # Each section gets "Uncorrected" / "Batch-corrected" tabs only when
-              # the payload holds that section's batch-corrected object
-              # (batch_qc$corrected); otherwise it is shown as before.
+              # the payload holds that section's other side (batch_qc$corrected or
+              # batch_qc$uncorrected, by batch_qc$qc_keys_corrected); otherwise it
+              # is shown as before. The "*_bc_*" outputs hold that other side.
 
               # 3D PCA - iframe output
               h4("3D PCA", class = "plot-title full"),
-              batch_corrected_tabs_ui(
-                uncorrected = shinycssloaders::withSpinner(plotly::plotlyOutput("pca_3d_ui", height = "600px"), type = 4),
-                corrected   = shinycssloaders::withSpinner(plotly::plotlyOutput("pca_3d_bc_ui", height = "600px"), type = 4),
-                available   = !is.null(get_batch_corrected_obj(rnaseq_env, "pca_3d")),
+              batch_qc_tabs_ui(
+                rnaseq_env, "pca_3d",
+                canonical   = shinycssloaders::withSpinner(plotly::plotlyOutput("pca_3d_ui", height = "600px"), type = 4),
+                counterpart = shinycssloaders::withSpinner(plotly::plotlyOutput("pca_3d_bc_ui", height = "600px"), type = 4),
                 note        = BATCH_CORRECTED_PCA_NOTE,
                 label_id    = "pca_3d_bc_label"
               ),
@@ -268,10 +269,10 @@ label[for$='_fc_cutoff'] {
               
               # 2D PCA - PC1 vs PC2 and PC1 vs PC3
               h4("2D PCA", class = "plot-title full"),
-              batch_corrected_tabs_ui(
-                uncorrected = pca_2d_panels_ui("pca_pc1_pc2_plot", "pca_pc1_pc3_plot"),
-                corrected   = pca_2d_panels_ui("pca_pc1_pc2_bc_plot", "pca_pc1_pc3_bc_plot"),
-                available   = !is.null(get_batch_corrected_obj(rnaseq_env, "pca_object")),
+              batch_qc_tabs_ui(
+                rnaseq_env, "pca_object",
+                canonical   = pca_2d_panels_ui("pca_pc1_pc2_plot", "pca_pc1_pc3_plot"),
+                counterpart = pca_2d_panels_ui("pca_pc1_pc2_bc_plot", "pca_pc1_pc3_bc_plot"),
                 note        = BATCH_CORRECTED_PCA_NOTE,
                 label_id    = "pca_2d_bc_label"
               ),
@@ -280,10 +281,10 @@ label[for$='_fc_cutoff'] {
               
               # Sample distance heatmap (interactive)
               h4("Sample Distance Heatmap", class = "plot-title full"),
-              batch_corrected_tabs_ui(
-                uncorrected = sample_dist_panel_ui("sample_corr_heatmap"),
-                corrected   = sample_dist_panel_ui("sample_corr_bc_heatmap"),
-                available   = !is.null(get_batch_corrected_obj(rnaseq_env, "expr_norm")),
+              batch_qc_tabs_ui(
+                rnaseq_env, "expr_norm",
+                canonical   = sample_dist_panel_ui("sample_corr_heatmap"),
+                counterpart = sample_dist_panel_ui("sample_corr_bc_heatmap"),
                 label_id    = "sample_dist_bc_label"
               )
             ),
@@ -932,40 +933,31 @@ label[for$='_fc_cutoff'] {
               "Data structure",
               
               
+              # Same layout as the RNA-seq Data structure sub-tab: each section
+              # gets "Uncorrected" / "Batch-corrected" tabs only when the payload
+              # holds that section's other side (by batch_qc$qc_keys_corrected);
+              # otherwise it is shown as before. "*_cp_*" outputs hold that side.
+
               # 3D PCA - iframe output
               h4("3D PCA", class = "plot-title full"),
-              shinycssloaders::withSpinner(plotly::plotlyOutput("prot_pca_3d_ui", height = "600px"), type = 4),
+              batch_qc_tabs_ui(
+                proteomics_env, "pca_3d",
+                canonical   = shinycssloaders::withSpinner(plotly::plotlyOutput("prot_pca_3d_ui", height = "600px"), type = 4),
+                counterpart = shinycssloaders::withSpinner(plotly::plotlyOutput("prot_pca_3d_cp_ui", height = "600px"), type = 4),
+                note        = BATCH_CORRECTED_PCA_NOTE,
+                label_id    = "prot_pca_3d_bc_label"
+              ),
               br(), hr(),
               
               
               # 2D PCA - PC1 vs PC2 / PC1 vs PC3
               h4("2D PCA", class = "plot-title full"),
-              fluidRow(
-                column(width = 1),
-                column(
-                  width = 10,
-                  h4("PC1 vs PC2"),
-                  shinycssloaders::withSpinner(
-                    plotlyOutput("prot_pca_pc1_pc2_plot", width = "100%"),
-                    type = 4
-                  )
-                ),
-                column(width = 1)
-              ),
-              br(),
-              
-              
-              fluidRow(
-                column(width = 1),
-                column(
-                  width = 10,
-                  h4("PC1 vs PC3"),
-                  shinycssloaders::withSpinner(
-                    plotlyOutput("prot_pca_pc1_pc3_plot", width = "100%"),
-                    type = 4
-                  )
-                ),
-                column(width = 1)
+              batch_qc_tabs_ui(
+                proteomics_env, "pca_object",
+                canonical   = pca_2d_panels_ui("prot_pca_pc1_pc2_plot", "prot_pca_pc1_pc3_plot"),
+                counterpart = pca_2d_panels_ui("prot_pca_pc1_pc2_cp_plot", "prot_pca_pc1_pc3_cp_plot"),
+                note        = BATCH_CORRECTED_PCA_NOTE,
+                label_id    = "prot_pca_2d_bc_label"
               ),
               
               
@@ -974,16 +966,11 @@ label[for$='_fc_cutoff'] {
               
               # Sample distance heatmap
               h4("Sample Distance Heatmap", class = "plot-title full"),
-              fluidRow(
-                column(width = 1),
-                column(
-                  width = 10,
-                  shinycssloaders::withSpinner(
-                    plotlyOutput("prot_sample_corr_heatmap", height = "700px"),
-                    type = 4
-                  )
-                ),
-                column(width = 1)
+              batch_qc_tabs_ui(
+                proteomics_env, "expr_norm",
+                canonical   = sample_dist_panel_ui("prot_sample_corr_heatmap"),
+                counterpart = sample_dist_panel_ui("prot_sample_corr_cp_heatmap"),
+                label_id    = "prot_sample_dist_bc_label"
               )
             ),
             

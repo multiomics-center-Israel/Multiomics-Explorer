@@ -766,6 +766,12 @@ make_sample_corr_plotly <- function(env, expr = NULL) {
       shiny::need(is.matrix(expr) && is.numeric(expr) && !is.null(colnames(expr)),
                   "The supplied expression matrix is not a numeric matrix with sample names.")
     )
+    # A comparison is only meaningful on the same samples as the canonical view.
+    canon <- env_get_optional(env, "expr_norm")
+    shiny::validate(
+      shiny::need(is.null(canon) || setequal(colnames(expr), colnames(canon)),
+                  "The samples of the supplied expression matrix do not match expr_norm.")
+    )
     return(make_sample_correlation_heatmap_plotly(expr))
   }
   shiny::validate(
@@ -783,6 +789,59 @@ get_batch_corrected_obj <- function(env, name) {
   bq <- env_get_optional(env, "batch_qc")
   if (!is.list(bq) || !is.list(bq$corrected)) return(NULL)
   bq$corrected[[name]]
+}
+
+# TRUE when the payload's canonical QC keys (`expr_norm`, `pca_object`,
+# `pca_3d`) hold batch-corrected values, as recorded by the optional
+# `batch_qc$qc_keys_corrected` flag (payload contract, SHINY_PAYLOAD_HANDOFF.md
+# section 3). Read from the flag only, never from the omics type: both layouts
+# can occur in RNA-seq. FALSE without `batch_qc` or without the flag (blocks
+# written before the flag existed had uncorrected canonical keys).
+batch_qc_canonical_corrected <- function(env) {
+  bq <- env_get_optional(env, "batch_qc")
+  is.list(bq) && isTRUE(bq$qc_keys_corrected)
+}
+
+# The other side of a canonical QC object (`pca_object`, `pca_3d` or
+# `expr_norm`): `batch_qc$uncorrected[[name]]` when the canonical keys are
+# corrected, otherwise `batch_qc$corrected[[name]]`. NULL when that entry is
+# absent; it never falls back to the canonical object, so a comparison tab is
+# only built when the other side really exists.
+get_batch_qc_counterpart <- function(env, name) {
+  bq <- env_get_optional(env, "batch_qc")
+  if (!is.list(bq)) return(NULL)
+  side <- if (isTRUE(bq$qc_keys_corrected)) bq$uncorrected else bq$corrected
+  if (!is.list(side)) return(NULL)
+  side[[name]]
+}
+
+# Data-structure section for either payload layout. `canonical` is the
+# existing view of the canonical key; `counterpart` the view of its
+# get_batch_qc_counterpart(env, name). Each is placed in the tab matching what
+# it holds ("Uncorrected" stays the default tab, and the note and correction
+# label stay under "Batch-corrected"), via batch_corrected_tabs_ui(). Without
+# a counterpart only the canonical view is shown; when that view is itself
+# batch-corrected it is labelled so, since there is no tab to say it (but not
+# when the canonical object is absent too: nothing is drawn to label).
+batch_qc_tabs_ui <- function(env, name, canonical, counterpart, note = NULL,
+                             label_id = NULL) {
+  available <- !is.null(get_batch_qc_counterpart(env, name))
+  corrected_canonical <- batch_qc_canonical_corrected(env)
+  if (!available) {
+    if (!corrected_canonical || is.null(env_get_optional(env, name))) return(canonical)
+    return(shiny::tagList(
+      canonical,
+      shiny::helpText("Computed on batch-corrected values."),
+      if (!is.null(label_id)) shiny::uiOutput(label_id)
+    ))
+  }
+  batch_corrected_tabs_ui(
+    uncorrected = if (corrected_canonical) counterpart else canonical,
+    corrected   = if (corrected_canonical) canonical else counterpart,
+    available   = TRUE,
+    note        = note,
+    label_id    = label_id
+  )
 }
 
 # Data-structure section with "Uncorrected" / "Batch-corrected" tabs when a

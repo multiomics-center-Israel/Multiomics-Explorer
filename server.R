@@ -207,29 +207,30 @@ app_server <- function(input, output, session) {
     make_sample_corr_plotly(rnaseq_env)
   ) |> shiny::bindCache("rna_corr_heatmap")
 
-  # Batch-corrected counterparts (optional batch_qc$corrected). ui.R shows each
-  # one only when its own object is in the payload.
+  # The other side of each canonical QC object (batch_qc$corrected, or
+  # batch_qc$uncorrected when batch_qc$qc_keys_corrected is TRUE). ui.R shows
+  # each one only when its own object is in the payload, in the matching tab.
   output$pca_3d_bc_ui <- plotly::renderPlotly({
-    p3d <- get_batch_corrected_obj(rnaseq_env, "pca_3d")
-    shiny::validate(shiny::need(!is.null(p3d), "Batch-corrected 3D PCA not available."))
+    p3d <- get_batch_qc_counterpart(rnaseq_env, "pca_3d")
+    shiny::validate(shiny::need(!is.null(p3d), "Comparison 3D PCA not available."))
     p3d
   }) |> shiny::bindCache("rna_pca_3d_bc")
 
   output$pca_pc1_pc2_bc_plot <- plotly::renderPlotly({
-    pr <- get_batch_corrected_obj(rnaseq_env, "pca_object")
-    shiny::validate(shiny::need(!is.null(pr), "Batch-corrected PCA not available."))
+    pr <- get_batch_qc_counterpart(rnaseq_env, "pca_object")
+    shiny::validate(shiny::need(!is.null(pr), "Comparison PCA not available."))
     make_pca_plotly(rnaseq_env, 1, 2, pca = pr)
   }) |> shiny::bindCache("rna_pca_12_bc")
 
   output$pca_pc1_pc3_bc_plot <- plotly::renderPlotly({
-    pr <- get_batch_corrected_obj(rnaseq_env, "pca_object")
-    shiny::validate(shiny::need(!is.null(pr), "Batch-corrected PCA not available."))
+    pr <- get_batch_qc_counterpart(rnaseq_env, "pca_object")
+    shiny::validate(shiny::need(!is.null(pr), "Comparison PCA not available."))
     make_pca_plotly(rnaseq_env, 1, 3, pca = pr)
   }) |> shiny::bindCache("rna_pca_13_bc")
 
   output$sample_corr_bc_heatmap <- renderPlotly({
-    m <- get_batch_corrected_obj(rnaseq_env, "expr_norm")
-    shiny::validate(shiny::need(!is.null(m), "Batch-corrected expression matrix not available."))
+    m <- get_batch_qc_counterpart(rnaseq_env, "expr_norm")
+    shiny::validate(shiny::need(!is.null(m), "Comparison expression matrix not available."))
     make_sample_corr_plotly(rnaseq_env, expr = m)
   }) |> shiny::bindCache("rna_corr_heatmap_bc")
 
@@ -769,6 +770,42 @@ app_server <- function(input, output, session) {
   output$prot_sample_corr_heatmap <- renderPlotly(
     make_sample_corr_plotly(proteomics_env)
   ) |> shiny::bindCache("prot_corr_heatmap")
+
+  # The other side of each canonical QC object (batch_qc$uncorrected when
+  # batch_qc$qc_keys_corrected is TRUE, else batch_qc$corrected), as in the
+  # RNA-seq tab. ui.R shows each one only when its own object is in the payload.
+  output$prot_pca_3d_cp_ui <- plotly::renderPlotly({
+    p3d <- get_batch_qc_counterpart(proteomics_env, "pca_3d")
+    shiny::validate(shiny::need(!is.null(p3d), "Comparison 3D PCA not available."))
+    p3d
+  }) |> shiny::bindCache("prot_pca_3d_cp")
+
+  output$prot_pca_pc1_pc2_cp_plot <- plotly::renderPlotly({
+    pr <- get_batch_qc_counterpart(proteomics_env, "pca_object")
+    shiny::validate(shiny::need(!is.null(pr), "Comparison PCA not available."))
+    make_pca_plotly(proteomics_env, 1, 2, pca = pr)
+  }) |> shiny::bindCache("prot_pca_12_cp")
+
+  output$prot_pca_pc1_pc3_cp_plot <- plotly::renderPlotly({
+    pr <- get_batch_qc_counterpart(proteomics_env, "pca_object")
+    shiny::validate(shiny::need(!is.null(pr), "Comparison PCA not available."))
+    make_pca_plotly(proteomics_env, 1, 3, pca = pr)
+  }) |> shiny::bindCache("prot_pca_13_cp")
+
+  output$prot_sample_corr_cp_heatmap <- renderPlotly({
+    m <- get_batch_qc_counterpart(proteomics_env, "expr_norm")
+    shiny::validate(shiny::need(!is.null(m), "Comparison expression matrix not available."))
+    make_sample_corr_plotly(proteomics_env, expr = m)
+  }) |> shiny::bindCache("prot_corr_heatmap_cp")
+
+  # Correction method and batch column under each batch-corrected view.
+  for (label_id in c("prot_pca_3d_bc_label", "prot_pca_2d_bc_label",
+                     "prot_sample_dist_bc_label")) {
+    output[[label_id]] <- shiny::renderUI({
+      label <- batch_correction_label(proteomics_env)
+      if (!is.null(label)) shiny::helpText(label)
+    })
+  }
   
   
   ## ---- Subtab: DE Protein ----
