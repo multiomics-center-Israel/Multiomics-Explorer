@@ -1816,6 +1816,30 @@ clust_static_fig_available_env <- function(env, name) {
   .is_renderable_grob(get(name, envir = env, inherits = FALSE))
 }
 
+# Lipidomics only: which Clustering sub-tabs ui.R shows (SHOW_LIPID_CLUST in
+# global.R). A sub-tab is shown when the payload holds results for that
+# clustering: the inputs its renderers check (the availability predicates
+# above) or, for Hierarchical / Partition, the stored static figure that
+# sub-tab also draws. `any` = FALSE hides the whole Clustering tab.
+# If a predicate itself fails (malformed object), the sub-tab stays shown, as
+# before this check existed, so its renderers report the problem; a warning
+# names it in the console. Returns list(hc, pc, bp, any) of single logicals.
+lipid_clustering_visibility <- function(env) {
+  shown <- function(what, f) {
+    tryCatch(isTRUE(f()), error = function(e) {
+      warning("Lipidomics ", what, " clustering availability could not be checked (",
+              conditionMessage(e), "); the sub-tab is kept.", call. = FALSE)
+      TRUE
+    })
+  }
+  hc <- shown("hierarchical", function()
+    hc_data_available_env(env) || clust_static_fig_available_env(env, "clust_heatmap_hier_fig"))
+  pc <- shown("partition", function()
+    partition_data_available_env(env) || clust_static_fig_available_env(env, "clust_heatmap_partition_fig"))
+  bp <- shown("binary pattern", function() bp_data_available_env(env))
+  list(hc = hc, pc = pc, bp = bp, any = hc || pc || bp)
+}
+
 # Standard "not available" message for clustering UI.
 .clust_unavailable_msg <- function(text = "Clustering results are not available for this dataset.") {
   shiny::tags$div(text, style = "color:#888; padding:8px 0;")
