@@ -1676,6 +1676,7 @@ label[for$='_fc_cutoff'] {
                     plotly::plotlyOutput("metab_volcano_plot", height = "520px"),
                     type = 4
                   ),
+                  uiOutput("metab_de_caption"),
                   tags$hr(),
                   h4("MA plot", class = "plot-title full"),
                   shinycssloaders::withSpinner(
