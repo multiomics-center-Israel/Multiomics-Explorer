@@ -117,6 +117,14 @@ TEAM_REGISTRY <- list(
     shiny::tags$i(class = "fa-solid fa-graduation-cap", style = "margin-right: 5px;"), " Technion University",       shiny::tags$br(),
     shiny::tags$i(class = "fa-solid fa-envelope",       style = "margin-right: 5px;"), " dorshalev@technion.ac.il",  shiny::tags$br(),
     shiny::tags$i(class = "fa-solid fa-phone",          style = "margin-right: 5px;"), " 052-7568598"
+  ),
+  ifat = function() shiny::tags$div(style = .team_card_style,
+    shiny::tags$img(src = "ifat.jpg",
+      style = "width:120px; height:120px; object-fit:cover; border-radius:50%; margin-bottom:10px; border: 2px solid #ccc;"),
+    shiny::tags$br(),
+    shiny::tags$strong("Ifat Abramovich, M.Sc."), shiny::tags$br(),
+    shiny::tags$i(class = "fa-solid fa-graduation-cap", style = "margin-right: 5px;"), " Technion University", shiny::tags$br(),
+    shiny::tags$i(class = "fa-solid fa-envelope",       style = "margin-right: 5px;"), " ifat.a@technion.ac.il"
   )
 )
 
@@ -124,7 +132,7 @@ TEAM_REGISTRY <- list(
 # Uses flexbox so any number of cards fills the row without Bootstrap grid gaps.
 # Falls back to all members if Bioinformatics_Team is empty/missing.
 build_team_ui <- function() {
-  default_order <- c("vered", "michal", "oz", "shelly", "or", "dor")
+  default_order <- c("vered", "michal", "oz", "shelly", "or", "dor", "ifat")
   keys <- if (length(BIOINFO_TEAM) > 0) {
     BIOINFO_TEAM[BIOINFO_TEAM %in% names(TEAM_REGISTRY)]
   } else {
