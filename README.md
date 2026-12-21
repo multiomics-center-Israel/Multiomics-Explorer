@@ -233,7 +233,7 @@ Bioinformatics_Team<TAB>vered,oz,michal,shelly,or,dor
 - The four field names must stay exactly as shown.
 - In `Description`, type the two characters `\n` where a new line should start.
 - `Bioinformatics_Team` is a comma-separated list of team-member keys
-  (`vered`, `michal`, `oz`, `shelly`, `or`, `dor`), shown in the given order.
+  (`vered`, `michal`, `oz`, `shelly`, `or`, `dor`, `ifat`), shown in the given order.
   If it is empty, all members are shown.
 - Use an editor that keeps the TAB characters (e.g. RStudio, Notepad++).
 
