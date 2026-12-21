@@ -280,6 +280,24 @@ if (file.exists(rds_path_metabolomics)) {
   rm(.drop_qc_cols)
 }
 
+# Metabolomics Data structure views with and without pooled-QC samples, from
+# the optional payload block `qc_views` (SHINY_PAYLOAD_HANDOFF.md 5.3). Read
+# from the payload as loaded: the name-based QC filter above is not used, and
+# metabolomics_env is not changed (each view gets its own environment). A
+# missing or unreadable block gives the legacy Data structure display.
+METAB_QC_VIEWS <- tryCatch(
+  metab_qc_views_prepare(metabolomics_env),
+  error = function(e) list(
+    mode = "legacy", views = list(), available = character(0), color_levels = NULL,
+    notes = paste("The payload's qc_views block could not be read:", conditionMessage(e))))
+if (isTRUE(SHOW_TAB$metabolomics)) {
+  message("Metabolomics Data structure QC views: ",
+          if (identical(METAB_QC_VIEWS$mode, "views")) {
+            if (length(METAB_QC_VIEWS$available)) paste(METAB_QC_VIEWS$available, collapse = ", ")
+            else "none usable"
+          } else "not in payload (legacy display)")
+}
+
 # Metabolomics "Mummichog" sub-tab (ui.R): shown only when the metabolomics tab is
 # shown AND the payload's `mummichog` object has at least one contrast with a
 # usable result table (Summary / ORA / GSEA; stored plot objects are ignored).

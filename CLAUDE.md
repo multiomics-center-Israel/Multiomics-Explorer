@@ -100,7 +100,10 @@ development principles that every change must respect are in §8–§12.
    design aesthetics (`env$color`, `env$shape`, `env$group`) from `sample_meta`.
 5. Metabolomics only: samples whose names contain "QC" are removed from the
    expression matrices and `expr_long` used for display (`sample_meta` is kept whole
-   because the stored PCA was computed on all samples).
+   because the stored PCA was computed on all samples). Then
+   `metab_qc_views_prepare()` reads the optional `qc_views` block into
+   `METAB_QC_VIEWS` (one isolated environment per usable view; `metabolomics_env`
+   is not changed). The name filter is not used for those views.
 6. Tab visibility (`SHOW_TAB`) depends on **file existence only**:
    an omics tab appears when its payload file exists; MultiOmics appears when at least
    two of the four individual payloads exist. Missing analyses *inside* a payload are
@@ -156,6 +159,7 @@ Passed as arguments — never hard-coded inside shared functions:
   segment in column names (`linearFC.imputs.<contrast>`).
 - Feature labels: Gene / Protein / Metabolite.
 - Metabolomics: QC-sample removal; normalization shown as a read-only label.
+  Data structure: optional with/without pooled-QC views (`qc_views`, §6, §11).
 - Mummichog exists only for Metabolomics.
 
 ### 5.5 Module status
@@ -222,6 +226,7 @@ without them is not meaningful and its views may fail.
 | `mummichog_results_xlsx` | "Download all Mummichog results (Excel)" button in the Mummichog sub-tab. Non-empty raw bytes of the pipeline's all-contrast workbook, written verbatim; `NULL` or absent → no button |
 | `color`, `shape`, `group` | Pre-set design aesthetics (validated against `sample_meta`; inferred when absent) |
 | `fc_cutoff`, `norm_method`, `chosen_norm` | Display defaults and labels |
+| `qc_views` | Metabolomics Data structure: "Without pooled-QC" / "Including pooled-QC" selector. `list(qc_flag_column, qc_flag_value, without_qc, with_qc)`; each view has `status` (`available` / `no_qc_samples` (with_qc only) / `unavailable`), `reason`, `sample_meta` (rownames = sample IDs, logical `is_pooled_qc`, `in_pre`), `pca_object`, `pca_scores`, `pca_3d`, `samples_hm`, `sample_dist`, `sample_dist_n_features`; figure fields may be `NULL` on their own (pipeline contract 5.3). Missing / `NULL` → legacy Data structure display |
 
 **Missing vs invalid data**
 - A **missing optional** component (or an analysis that was not run) MUST be handled
@@ -444,6 +449,21 @@ These are intentional. Do not change them without approval.
 - Trust boundary: the payload is trusted pipeline output. The guide, glossary note
   and section notes are the pipeline's static HTML (`shiny::HTML()`); data strings
   (class tokens, IDs) appear only in escaped tables or plain text.
+
+**Metabolomics Data structure QC views** (contract: SHINY_PAYLOAD_HANDOFF.md 5.3)
+- Pooled-QC identity is `sample_meta$is_pooled_qc` of each view only; never sample
+  names or metadata heuristics. The name-based filter of §5.1 is not used for the
+  views and is not changed by them.
+- Each view is drawn from its own sample table, PCA fit and exported distances, in
+  its own environment; `metabolomics_env`, the canonical PCA and `expr_norm` are
+  never used for a view and never substituted for an unavailable one. No PCA or
+  distance is computed in the app (complete-linkage clustering of the exported
+  distances only orders the heatmap when there is no stored heatmap order).
+- Population validity (status, sample IDs, QC flags, agreement of the two views'
+  non-QC samples) is checked apart from each plot; each plot is checked against the
+  view's sample table on its own, so one bad field hides only its plot.
+- Every view-dependent `bindCache()` key includes the selected view. The legacy
+  path (no usable `qc_views`) keeps the previous outputs and cache keys.
 
 **Missing data and performance**
 - Sub-tabs guard their inputs with availability checks; strict `prepare_*()` helpers

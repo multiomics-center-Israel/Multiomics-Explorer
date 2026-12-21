@@ -1604,6 +1604,13 @@ label[for$='_fc_cutoff'] {
             bslib::nav_panel(
               "Data structure",
 
+              # View selector and notes (payload block qc_views), then the
+              # stored heatmap(s); both filled from app_server(). Empty
+              # selector and no stored section when the payload has neither.
+              shiny::uiOutput("metab_qc_view_selector"),
+              shiny::uiOutput("metab_qc_view_info"),
+              shiny::uiOutput("metab_samples_hm_ui"),
+
               h4("3D PCA", class = "plot-title full"),
               shinycssloaders::withSpinner(plotly::plotlyOutput("metab_pca_3d_ui", height = "600px"), type = 4),
               br(), hr(),
@@ -1639,6 +1646,7 @@ label[for$='_fc_cutoff'] {
               br(), hr(),
 
               h4("Sample Distance Heatmap", class = "plot-title full"),
+              shiny::uiOutput("metab_sample_dist_note"),
               fluidRow(
                 column(width = 1),
                 column(
