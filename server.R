@@ -1338,15 +1338,39 @@ app_server <- function(input, output, session) {
     update_de_contrast_choices_from_env(session, metabolomics_env, "metab_de_contrast")
   })
 
+  # The pipeline's statistics and calls from de_stats when the payload has them
+  # (every method, paired or not, de_model NULL or not); older payloads keep the
+  # limma de_model path (metab_de_source()). The hover shows the raw and the
+  # adjusted p-value.
+  metab_ma_ax <- metab_ma_axis(metabolomics_env)
+
   output$metab_volcano_plot <- plotly::renderPlotly({
     req(input$metab_de_contrast)
-    plot_volcano_plotly_from_env(metabolomics_env, input$metab_de_contrast, backend = "limma", source_id = "metab_de_volcano")
+    src <- metab_de_source(metabolomics_env, input$metab_de_contrast)
+    shiny::validate(shiny::need(is.null(src$msg), src$msg))
+    plot_volcano_plotly_from_env(metabolomics_env, input$metab_de_contrast, backend = src$backend,
+                                 source_id = "metab_de_volcano", hover_p = TRUE)
   }) |> shiny::bindCache(input$metab_de_contrast, "metab_volcano")
 
   output$metab_ma_plot <- plotly::renderPlotly({
     req(input$metab_de_contrast)
-    plot_ma_plotly_from_env(metabolomics_env, input$metab_de_contrast, backend = "limma", source_id = "metab_de_ma")
+    src <- metab_de_source(metabolomics_env, input$metab_de_contrast)
+    shiny::validate(shiny::need(is.null(src$msg), src$msg))
+    if (identical(src$backend, "pipeline")) {
+      shiny::validate(shiny::need(isTRUE(metab_ma_ax$valid), metab_ma_ax$reason))
+      plot_ma_plotly_from_env(metabolomics_env, input$metab_de_contrast,
+                              backend = "pipeline", source_id = "metab_de_ma",
+                              x_title = metab_ma_ax$x_title, x_type = "linear",
+                              x_hover = metab_ma_ax$x_hover, ma_axis = metab_ma_ax,
+                              hover_p = TRUE)
+    } else {
+      plot_ma_plotly_from_env(metabolomics_env, input$metab_de_contrast, backend = "limma",
+                              source_id = "metab_de_ma", hover_p = TRUE)
+    }
   }) |> shiny::bindCache(input$metab_de_contrast, "metab_ma")
+
+  output$metab_de_caption <- shiny::renderUI(
+    metab_de_caption_ui(metabolomics_env, input$metab_de_contrast))
 
 
   ## ---- Subtab: Stats results ----
@@ -1452,6 +1476,12 @@ app_server <- function(input, output, session) {
 
 
   ## ---- Subtab: Metabolite Explorer ----
+  # The DE tables show the pipeline's call per contrast (pass.<contrast>) and,
+  # at the default cutoffs, highlight exactly those calls. The default mode
+  # follows the recorded rule (de_rule); without one it stays "padj" and the
+  # status line says the rule is not recorded. Reset restores the defaults.
+  metab_rule      <- metab_de_rule(metabolomics_env)
+  metab_rule_text <- metab_de_rule_text(metabolomics_env)
 
   wire_protein_explorer(
     session            = session,
@@ -1469,7 +1499,11 @@ app_server <- function(input, output, session) {
     # selectInput AND to use "imp1" everywhere it would have read
     # input[[id_scale]]. The data path is therefore locked to the
     # normalized matrix (expr_norm) without needing any hidden UI widget.
-    fixed_scale        = "imp1"
+    fixed_scale        = "imp1",
+    sig_mode0          = metab_rule$sig_mode0,
+    pipeline_calls     = TRUE,
+    reset_cutoffs      = TRUE,
+    cutoffs_note       = metab_rule_text
   )
 
   # Static "Normalization Method:" value shown under the title in the
@@ -1506,7 +1540,9 @@ app_server <- function(input, output, session) {
     feature_label_plural = "metabolites",
     feature_col_name     = "Metabolite",
     expression_data_mode = "single_matrix",  # one matrix per choice (expr_raw=raw, expr_norm=imp1)
-    de_stats_fn          = get_protein_de_stats_for_table,
+    # The pipeline's call per contrast is shown as a column (pass.<contrast>).
+    de_stats_fn          = function(ds, ct, id)
+      get_protein_de_stats_for_table(ds, ct, id, with_pipeline_call = TRUE),
     # Metabolomics: no scale dropdown is rendered in ui.R. fixed_scale
     # below locks the data path to the normalized matrix; scale_choices_fn
     # / default_scale are unused when fixed_scale is set (the helper skips
@@ -1527,7 +1563,11 @@ app_server <- function(input, output, session) {
     # Metabolite Explorer, mirrors the volcano/MA single-click modal UX.
     single_tab_label     = "Metabolite Explorer",
     tabs_id              = "metab_tabs",
-    single_selectize_id  = "metab_explorer_protein"
+    single_selectize_id  = "metab_explorer_protein",
+    sig_mode0            = metab_rule$sig_mode0,
+    pipeline_calls       = TRUE,
+    reset_cutoffs        = TRUE,
+    cutoffs_note         = metab_rule_text
   )
 
   ## ---- Subtab: Keyword Search (Metabolomics) ----

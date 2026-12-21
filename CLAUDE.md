@@ -151,9 +151,11 @@ Availability checks: `hc_data_available_env()`, `partition_data_available_env()`
 
 ### 5.4 Legitimate differences between omics types
 Passed as arguments — never hard-coded inside shared functions:
-- DE backend: RNA-seq uses `DESeq2`; Proteomics and Metabolomics use `limma`;
+- DE backend: RNA-seq uses `DESeq2`; Proteomics uses `limma`;
   Lipidomics uses `"pipeline"` (the pipeline's `de_stats` columns and its
-  `pass.<contrast>` calls; `de_model` is not used).
+  `pass.<contrast>` calls; `de_model` is not used). Metabolomics uses
+  `"pipeline"` when `de_stats` has those columns for the contrast, otherwise
+  `limma` (older payloads; `metab_de_source()`).
 - Feature-ID column in `de_stats`: `FeatureID` (RNA-seq), `Protein` (Proteomics),
   `feature_id` (Metabolomics); Proteomics statistics may carry an extra `imputs.`
   segment in column names (`linearFC.imputs.<contrast>`).
@@ -226,6 +228,7 @@ without them is not meaningful and its views may fail.
 | `mummichog_results_xlsx` | "Download all Mummichog results (Excel)" button in the Mummichog sub-tab. Non-empty raw bytes of the pipeline's all-contrast workbook, written verbatim; `NULL` or absent → no button |
 | `color`, `shape`, `group` | Pre-set design aesthetics (validated against `sample_meta`; inferred when absent) |
 | `fc_cutoff`, `norm_method`, `chosen_norm` | Display defaults and labels |
+| `de_rule` | Metabolomics (as Lipidomics): `use_adjusted_p` states whether the run's significance rule used the raw or the adjusted p-value; sets the Explorer's default significance mode. Missing → the app says the rule is not recorded (never inferred) |
 | `qc_views` | Metabolomics Data structure: "Without pooled-QC" / "Including pooled-QC" selector. `list(qc_flag_column, qc_flag_value, without_qc, with_qc)`; each view has `status` (`available` / `no_qc_samples` (with_qc only) / `unavailable`), `reason`, `sample_meta` (rownames = sample IDs, logical `is_pooled_qc`, `in_pre`), `pca_object`, `pca_scores`, `pca_3d`, `samples_hm`, `sample_dist`, `sample_dist_n_features`; figure fields may be `NULL` on their own (pipeline contract 5.3). Missing / `NULL` → legacy Data structure display |
 
 **Missing vs invalid data**
@@ -449,6 +452,20 @@ These are intentional. Do not change them without approval.
 - Trust boundary: the payload is trusted pipeline output. The guide, glossary note
   and section notes are the pipeline's static HTML (`shiny::HTML()`); data strings
   (class tokens, IDs) appear only in escaped tables or plain text.
+
+**Metabolomics DE results** (contract: SHINY_PAYLOAD_HANDOFF.md 5)
+- `de_stats` and `pass.<contrast>` are authoritative: volcano and MA points are
+  red exactly where `pass == 1`, for raw- and adjusted-p runs, paired or not
+  (`de_model` may be `NULL`); nothing is refit or recomputed. Older payloads
+  without the pipeline columns keep the `limma` path.
+- The raw/adjusted rule is read only from `de_rule$use_adjusted_p` (default
+  mode `"pvalue"` when FALSE, else `"padj"`); never inferred from the results.
+- The MA plot draws `AveExpr` as stored, on a linear axis, only when
+  `analysis_info$ave_expr_is_log2` is TRUE (`metab_ma_axis()`).
+- Explorer tables show the pipeline call; at the default cutoffs (and after
+  "Reset to pipeline cutoffs") the highlight equals the calls, whatever the
+  rule; moved cutoffs are exploratory and the status line says so. Tables,
+  hovers and downloads keep both the raw and the adjusted p-value.
 
 **Metabolomics Data structure QC views** (contract: SHINY_PAYLOAD_HANDOFF.md 5.3)
 - Pooled-QC identity is `sample_meta$is_pooled_qc` of each view only; never sample

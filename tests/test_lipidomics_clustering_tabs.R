@@ -248,10 +248,13 @@ other_blocks <- function(file) {
   # in ui.R), changed on purpose by the before/after batch-correction tabs and
   # covered by tests/test_batch_corrected_qc.R, and the Metabolomics one (the
   # third), changed on purpose by the with/without pooled-QC views and covered
-  # by tests/test_metab_qc_views.R. The rest of Metabolomics is compared whole.
-  ds  <- grep("## ---- Subtab: Data structure ----", x, fixed = TRUE)
+  # by tests/test_metab_qc_views.R. Also the Metabolomics "DE Metabolite"
+  # sub-tab, changed on purpose by the pipeline-call caption and covered by
+  # tests/test_metab_pipeline_de.R. The rest of Metabolomics is compared whole.
+  ds  <- c(utils::head(grep("## ---- Subtab: Data structure ----", x, fixed = TRUE), 3),
+           grep("## ---- Subtab: DE Metabolite ----", x, fixed = TRUE))
   sub <- grep("## ---- Subtab: ", x, fixed = TRUE)
-  drop <- unlist(lapply(utils::head(ds, 3), function(i) i:(min(sub[sub > i]) - 1)))
+  drop <- unlist(lapply(ds, function(i) i:(min(c(sub[sub > i], length(x) + 1L)) - 1)))
   if (length(drop)) x[-drop] else x
 }
 main_ui <- tryCatch(suppressWarnings(system2("git", c("show", "main:ui.R"), stdout = TRUE, stderr = FALSE)),

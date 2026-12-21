@@ -1359,7 +1359,8 @@ get_de_results_from_env <- function(env, chosen_contrast, backend = c("deseq2", 
 
   # "pipeline": the pipeline's own statistics and significance calls, read from
   # de_stats (log2FC.<c>, AveExpr.<c>, pvalue.<c>, padj.<c>, pass.<c>); nothing
-  # is refit. Used by Lipidomics, whose de_model is not a per-contrast fit.
+  # is refit. Used by Lipidomics, whose de_model is not a per-contrast fit, and
+  # by Metabolomics when de_stats carries these columns (metab_de_source()).
   if (backend == "pipeline") {
     ds <- env_get_optional(env, "de_stats")
     shiny::validate(shiny::need(is.data.frame(ds), "de_stats not available."))
@@ -1512,7 +1513,10 @@ make_ma_df <- function(res, padj_cutoff) {
 }
 
 # ---- Volcano df from env
-make_volcano_df_from_env <- function(env, chosen_contrast, backend = c("deseq2", "limma", "pipeline")) {
+# keep_p = TRUE also returns the raw `pvalue` and adjusted `padj` columns, as
+# reported (for the hover); FALSE keeps the existing columns.
+make_volcano_df_from_env <- function(env, chosen_contrast, backend = c("deseq2", "limma", "pipeline"),
+                                     keep_p = FALSE) {
   backend <- match.arg(backend)
   
   shiny::validate(
@@ -1529,11 +1533,15 @@ make_volcano_df_from_env <- function(env, chosen_contrast, backend = c("deseq2",
   )
   
   shiny::validate(shiny::need(nrow(df) > 0, "No rows to plot."))
-  df |> dplyr::select(gene, log2FoldChange, neglog10, sig_lab, dplyr::any_of("p_zero"))
+  df |> dplyr::select(gene, log2FoldChange, neglog10, sig_lab, dplyr::any_of("p_zero"),
+                      dplyr::any_of(if (isTRUE(keep_p)) c("pvalue", "padj")))
 }
 
 # ---- MA df from env
-make_ma_df_from_env <- function(env, chosen_contrast, backend = c("deseq2", "limma", "pipeline")) {
+# `ma_axis`: optional result of an MA-axis check (list(valid, reason, ...)) for
+# the "pipeline" backend; NULL keeps lipid_ma_axis(). `keep_p` as above.
+make_ma_df_from_env <- function(env, chosen_contrast, backend = c("deseq2", "limma", "pipeline"),
+                                ma_axis = NULL, keep_p = FALSE) {
   backend <- match.arg(backend)
   
   shiny::validate(
@@ -1543,7 +1551,7 @@ make_ma_df_from_env <- function(env, chosen_contrast, backend = c("deseq2", "lim
   # "pipeline": AveExpr is drawn only when the payload's metadata says what it
   # is (lipid_ma_axis(), Lipidomics section).
   if (backend == "pipeline") {
-    axis <- lipid_ma_axis(env)
+    axis <- if (is.null(ma_axis)) lipid_ma_axis(env) else ma_axis
     shiny::validate(shiny::need(isTRUE(axis$valid), axis$reason))
   }
 
@@ -1555,19 +1563,34 @@ make_ma_df_from_env <- function(env, chosen_contrast, backend = c("deseq2", "lim
   )
   
   shiny::validate(shiny::need(nrow(df) > 0, "No data for MA plot."))
-  df |> dplyr::select(gene, baseMean, log2FoldChange, sig_lab)
+  df |> dplyr::select(gene, baseMean, log2FoldChange, sig_lab,
+                      dplyr::any_of(if (isTRUE(keep_p)) c("pvalue", "padj")))
+}
+
+# Hover lines with the raw and the adjusted p-value of each point, as reported
+# (never one substituted for the other); "NA" when a value is missing.
+de_hover_p_lines <- function(pvalue, padj) {
+  f <- function(x) ifelse(is.na(x), "NA", formatC(x, digits = 3, format = "g"))
+  paste0("<br>raw p-value: ", f(pvalue), "<br>adjusted p-value (padj): ", f(padj))
 }
 
 # ---- Volcano plotly from env
-plot_volcano_plotly_from_env <- function(env, chosen_contrast, backend = c("deseq2", "limma", "pipeline"), source_id = "de_volcano") {
+# hover_p = TRUE adds the raw and adjusted p-values to the hover (Metabolomics);
+# FALSE keeps the existing hover.
+plot_volcano_plotly_from_env <- function(env, chosen_contrast, backend = c("deseq2", "limma", "pipeline"), source_id = "de_volcano",
+                                         hover_p = FALSE) {
   backend <- match.arg(backend)
-  df <- make_volcano_df_from_env(env, chosen_contrast, backend = backend)
+  df <- make_volcano_df_from_env(env, chosen_contrast, backend = backend, keep_p = hover_p)
   # Hover label; p-values reported as 0 (pipeline backend) say so.
   hover_txt <- if ("p_zero" %in% names(df)) {
     ifelse(df$p_zero, paste0(df$gene, " (p = 0 as reported; drawn at the top of the axis)"), df$gene)
   } else df$gene
-  
-  plotly::plot_ly(
+  hover_extra <- if (isTRUE(hover_p)) de_hover_p_lines(df$pvalue, df$padj)
+
+  # customdata only with hover_p, so the default call is the existing one.
+  hover_args <- if (isTRUE(hover_p)) list(customdata = hover_extra) else list()
+
+  do.call(plotly::plot_ly, c(list(
     data   = df,
     x      = ~log2FoldChange,
     y      = ~neglog10,
@@ -1586,9 +1609,9 @@ plot_volcano_plotly_from_env <- function(env, chosen_contrast, backend = c("dese
     hovertemplate = paste(
       "<b>%{text}</b><br>",
       "log2FC: %{x}<br>",
-      "-log10(p): %{y}<extra></extra>"
+      paste0("-log10(p): %{y}", if (isTRUE(hover_p)) "%{customdata}", "<extra></extra>")
     )
-  ) %>%
+  ), hover_args)) %>%
     plotly::event_register("plotly_click") %>%
     plotly::event_register("plotly_selected") %>%
     plotly::layout(
@@ -1601,14 +1624,21 @@ plot_volcano_plotly_from_env <- function(env, chosen_contrast, backend = c("dese
 # ---- MA plotly from env
 # `x_title`, `x_type` ("log" or "linear") and `x_hover` (hover name of x):
 # optional; the defaults keep the existing axis. Lipidomics draws AveExpr, a
-# log2 value, on a linear axis.
+# log2 value, on a linear axis. `ma_axis` (see make_ma_df_from_env()) and
+# `hover_p` (see plot_volcano_plotly_from_env()) are optional too.
 plot_ma_plotly_from_env <- function(env, chosen_contrast, backend = c("deseq2", "limma", "pipeline"), source_id = "de_ma",
                                     x_title = "mean of normalized counts (log10)",
-                                    x_type = "log", x_hover = "baseMean") {
+                                    x_type = "log", x_hover = "baseMean",
+                                    ma_axis = NULL, hover_p = FALSE) {
   backend <- match.arg(backend)
-  df <- make_ma_df_from_env(env, chosen_contrast, backend = backend)
+  df <- make_ma_df_from_env(env, chosen_contrast, backend = backend,
+                            ma_axis = ma_axis, keep_p = hover_p)
+  hover_extra <- if (isTRUE(hover_p)) de_hover_p_lines(df$pvalue, df$padj)
   
-  plotly::plot_ly(
+  # customdata only with hover_p, so the default call is the existing one.
+  hover_args <- if (isTRUE(hover_p)) list(customdata = hover_extra) else list()
+
+  do.call(plotly::plot_ly, c(list(
     data   = df,
     x      = ~baseMean,
     y      = ~log2FoldChange,
@@ -1627,9 +1657,9 @@ plot_ma_plotly_from_env <- function(env, chosen_contrast, backend = c("deseq2", 
     hovertemplate = paste(
       "<b>%{text}</b><br>",
       paste0(x_hover, ": %{x}<br>"),
-      "log2FC: %{y}<extra></extra>"
+      paste0("log2FC: %{y}", if (isTRUE(hover_p)) "%{customdata}", "<extra></extra>")
     )
-  ) %>%
+  ), hover_args)) %>%
     plotly::event_register("plotly_click") %>%
     plotly::event_register("plotly_selected") %>%
     plotly::layout(
@@ -1637,6 +1667,170 @@ plot_ma_plotly_from_env <- function(env, chosen_contrast, backend = c("deseq2", 
       xaxis = list(title = x_title, type = x_type),
       yaxis = list(title = "log fold change")
     )
+}
+
+## ---- Metabolomics: the pipeline's DE results (volcano, MA, Explorer) ----
+# Contract: multiomics-core SHINY_PAYLOAD_HANDOFF.md, section 5 ("Pipeline-based
+# volcano and MA plots for metabolomics"). de_stats and its pass.<contrast>
+# flags are the authoritative DE results; they are read as stored, never refit
+# or recomputed. The "pipeline" backend and the Explorer's pipeline-call
+# display are the ones Lipidomics uses.
+
+.METAB_PIPELINE_DE_PREFIXES <- c("log2FC.", "AveExpr.", "pvalue.", "padj.", "pass.")
+
+#' Where the metabolomics volcano and MA plots of a contrast come from
+#'
+#' "pipeline" when de_stats carries the pipeline's statistics and pass flags
+#' for the contrast (every method, paired or not, de_model NULL or not);
+#' otherwise "limma" (older payloads: the previous de_model path, unchanged).
+#' `msg` is a validation message when the pipeline columns exist but are
+#' malformed (they are then not drawn and the limma path is not used instead).
+#'
+#' @return list(backend, msg).
+metab_de_source <- function(env, contrast) {
+  ds   <- env_get_optional(env, "de_stats")
+  cols <- paste0(.METAB_PIPELINE_DE_PREFIXES, contrast)
+  if (!(is.data.frame(ds) && "feature_id" %in% names(ds) && all(cols %in% names(ds)))) {
+    return(list(backend = "limma", msg = NULL))
+  }
+  bad <- function(m) list(backend = "pipeline",
+                          msg = sprintf("The pipeline's DE results for contrast '%s' are invalid: %s",
+                                        contrast, m))
+  num_or_na <- function(x) is.numeric(x) || (is.logical(x) && all(is.na(x)))
+  if (!all(vapply(ds[cols], num_or_na, logical(1)))) {
+    return(bad("the de_stats columns must be numeric."))
+  }
+  for (pc in cols[3:4]) {
+    p <- ds[[pc]]
+    if (any(!is.na(p) & (p < 0 | p > 1))) return(bad(sprintf("%s has values outside 0-1.", pc)))
+  }
+  pass <- ds[[cols[5]]]
+  if (any(!is.na(pass) & !pass %in% c(0, 1))) return(bad(sprintf("%s must be 0 or 1.", cols[5])))
+  list(backend = "pipeline", msg = NULL)
+}
+
+#' The run's significance rule as the payload records it
+#'
+#' Read from de_rule$use_adjusted_p (the key Lipidomics uses). NA when the
+#' payload does not record it; it is never inferred from the results. The
+#' Explorer's default significance mode follows it ("pvalue" for a raw-p rule,
+#' otherwise "padj", the previous default).
+#'
+#' @return list(use_adjusted_p = TRUE / FALSE / NA, sig_mode0).
+metab_de_rule <- function(env) {
+  rule <- env_get_optional(env, "de_rule")
+  adj  <- if (is.list(rule)) rule$use_adjusted_p else NULL
+  adj  <- if (is.logical(adj) && length(adj) == 1L && !is.na(adj)) adj else NA
+  list(use_adjusted_p = adj, sig_mode0 = if (identical(adj, FALSE)) "pvalue" else "padj")
+}
+
+#' One sentence stating the significance rule, or that it is not recorded
+metab_de_rule_text <- function(env) {
+  rule <- env_get_optional(env, "de_rule")
+  adj  <- metab_de_rule(env)$use_adjusted_p
+  num1 <- function(x) if (is.numeric(x) && length(x) == 1L && !is.na(x)) format(x) else NULL
+  p_cut  <- .lipid_or(num1(if (is.list(rule)) rule$p_cutoff), num1(env_get_optional(env, "padj_cutoff")))
+  fc_cut <- .lipid_or(num1(if (is.list(rule)) rule$linear_fc_cutoff), num1(env_get_optional(env, "fc_cutoff")))
+  if (is.na(adj)) {
+    return(paste0(
+      "Significance rule: not recorded in this payload (no de_rule), so it is not known whether ",
+      "the pipeline's p-value cutoff", if (!is.null(p_cut)) paste0(" (", p_cut, ")"),
+      " was applied to the raw or the adjusted p-value. The pipeline's calls (pass flags) are ",
+      "shown as stored either way."))
+  }
+  paste0("Significance rule of the run: ",
+         if (adj) "adjusted p-value (padj)" else "raw (nominal) p-value",
+         if (!is.null(p_cut)) paste0(" < ", p_cut),
+         if (!is.null(fc_cut)) paste0(" and absolute fold change >= ", fc_cut),
+         ".")
+}
+
+#' What the metabolomics MA plot's x axis is, or why there is no MA plot
+#'
+#' AveExpr.<contrast> is drawn as stored, on a linear axis, only when
+#' analysis_info$ave_expr_is_log2 is TRUE (handoff, section 5); NA (scale not
+#' confirmed) and NULL (not applicable) give a message instead. The
+#' description is the pipeline's ave_expr_description, shown in the caption.
+#' (lipid_ma_axis() checks the lipidomics metadata, which differ.)
+#'
+#' @return list(valid, reason, x_title, x_hover, description).
+metab_ma_axis <- function(env) {
+  no <- function(reason) list(valid = FALSE, reason = paste("MA plot not available:", reason),
+                              x_title = NULL, x_hover = NULL, description = NULL)
+  info <- env_get_optional(env, "analysis_info")
+  if (!is.list(info)) return(no("the payload does not record how the analysis ran (analysis_info)."))
+  flag <- info$ave_expr_is_log2
+  if (is.null(flag)) {
+    return(no("AveExpr does not apply to this run (DE did not run, or pre-computed DE tables)."))
+  }
+  if (!isTRUE(flag)) {
+    return(no(paste("the payload does not confirm that AveExpr is on the log2 scale",
+                    "(analysis_info$ave_expr_is_log2 is not TRUE).")))
+  }
+  desc <- info$ave_expr_description
+  list(valid = TRUE, reason = NULL,
+       x_title = "AveExpr (log2 scale, as reported by the pipeline)",
+       x_hover = "AveExpr",
+       description = if (.lipid_str1(desc)) desc else NULL)
+}
+
+#' Caption under the metabolomics volcano and MA plots
+#'
+#' States where the red points come from (the pipeline's pass flags, or, for
+#' older payloads, the adjusted-p cutoff rule of the limma path), the
+#' significance rule (or that it is not recorded), what the axes are and the
+#' counts of the contrast, read from de_stats.
+#'
+#' @return A tag.
+metab_de_caption_ui <- function(env, contrast = NULL) {
+  if (is.null(contrast) || !nzchar(contrast)) return(NULL)
+  src <- metab_de_source(env, contrast)
+  if (!is.null(src$msg)) return(shiny::helpText(src$msg))
+  rule_txt <- metab_de_rule_text(env)
+  if (identical(src$backend, "limma")) {
+    p_cut  <- env_get_optional(env, "padj_cutoff")
+    fc_cut <- env_get_optional(env, "log_fc_cutoff")
+    return(shiny::helpText(lapply(list(
+      paste0("This payload does not carry the pipeline's per-contrast statistics and calls in ",
+             "de_stats, so the plots are drawn from the limma model (de_model). Red points use ",
+             "the app's cutoff rule on the adjusted p-value (padj <= ", format(p_cut),
+             " on both plots, plus |log2FC| > ", format(fc_cut), " on the volcano plot), which may differ ",
+             "from the pipeline's own calls."),
+      rule_txt,
+      "The volcano y axis is the raw (nominal) p-value; the hover shows the raw and the adjusted p-value."),
+      shiny::tags$p)))
+  }
+  ds   <- env_get_optional(env, "de_stats")
+  p    <- ds[[paste0("pvalue.", contrast)]]
+  pass <- ds[[paste0("pass.", contrast)]]
+  # Direction from the sign of linearFC, the pipeline's convention (a log2FC of
+  # exactly 0 is stored as +1, "Up"), as get_protein_de_stats_for_table().
+  fc   <- ds[[paste0("linearFC.", contrast)]]
+  sig  <- !is.na(pass) & pass == 1
+  info <- env_get_optional(env, "analysis_info")
+  lines <- list(
+    paste("Red points are the metabolites the pipeline called significant (pass = 1 in de_stats);",
+          "no cutoff in the app changes them."),
+    rule_txt,
+    paste("The volcano y axis is the raw (nominal) p-value; the hover shows the raw and the",
+          "adjusted p-value as reported. Metabolites without a p-value in this contrast are not drawn."),
+    sprintf("%d metabolites tested in this contrast; %d significant (%d up, %d down).",
+            sum(!is.na(p)), sum(sig), sum(sig & !is.na(fc) & fc > 0), sum(sig & !is.na(fc) & fc < 0)))
+  if (is.list(info) && .lipid_str1(info$de_test)) {
+    lines <- c(lines, paste0("Test: ", info$de_test,
+                             if (isTRUE(info$paired) && .lipid_str1(info$pairing_column))
+                               paste0(", paired by ", info$pairing_column), "."))
+  }
+  n0 <- sum(!is.na(p) & p == 0)
+  if (n0 > 0) {
+    lines <- c(lines, sprintf(paste("%d p-value(s) are reported as 0; they are drawn at the top",
+                                    "of the volcano's axis (tables keep the reported value)."), n0))
+  }
+  ma <- metab_ma_axis(env)
+  if (isTRUE(ma$valid) && !is.null(ma$description)) {
+    lines <- c(lines, paste0("MA plot x axis (AveExpr): ", ma$description))
+  }
+  shiny::helpText(lapply(lines, shiny::tags$p))
 }
 
 ## ---- Subtab: Stats results ----
@@ -3071,9 +3265,14 @@ de_table_legend_html <- function() {
 # compact inline dropdown that switches between "padj cutoff" and
 # "pvalue cutoff"; the numeric input itself is reused. Used by both Gene and
 # Protein explorers (Gene / Protein / Metabolite / Multiomics tabs).
+#
+# Optional (opt-in, Metabolomics): `reset_btn_id` adds a "Reset to pipeline
+# cutoffs" button and `status_ui_id` a line below the inputs (see
+# wire_de_cutoffs_reset()). NULL (default) keeps the existing UI unchanged.
 build_de_cutoffs_ui <- function(id_sig_mode, id_sig_cutoff, id_fc_cutoff,
-                                sig0 = 0.05, fc0 = 1, sig_mode0 = "padj") {
-  shiny::tags$div(
+                                sig0 = 0.05, fc0 = 1, sig_mode0 = "padj",
+                                reset_btn_id = NULL, status_ui_id = NULL) {
+  ui <- shiny::tags$div(
     style = "display:flex; gap:14px; align-items:flex-end; flex-wrap:wrap;",
 
     # Significance cutoff: dropdown-as-label + numeric input (reused across modes)
@@ -3103,6 +3302,72 @@ build_de_cutoffs_ui <- function(id_sig_mode, id_sig_cutoff, id_fc_cutoff,
                           width = "100%")
     )
   )
+  if (is.null(reset_btn_id) && is.null(status_ui_id)) return(ui)
+  shiny::tagList(
+    ui,
+    if (!is.null(reset_btn_id)) {
+      shiny::actionButton(reset_btn_id, "Reset to pipeline cutoffs",
+                          class = "btn btn-default btn-sm",
+                          style = "margin:2px 0 6px;")
+    },
+    if (!is.null(status_ui_id)) shiny::uiOutput(status_ui_id)
+  )
+}
+
+# TRUE when the cutoffs are at the defaults at which render_de_stats_dt(...,
+# pipeline_default = TRUE) colours rows by the pipeline's calls (the same test:
+# an empty input counts as its default).
+de_cutoffs_at_default <- function(sig_mode, sig_thr, fc_thr,
+                                  sig_mode_default, sig_default, fc_default) {
+  if (is.null(sig_thr) || is.na(sig_thr)) sig_thr <- sig_default
+  if (is.null(fc_thr)  || is.na(fc_thr))  fc_thr  <- fc_default
+  identical(sig_mode, sig_mode_default) &&
+    isTRUE(all.equal(as.numeric(sig_thr), as.numeric(sig_default))) &&
+    isTRUE(all.equal(as.numeric(fc_thr), as.numeric(fc_default)))
+}
+
+# Opt-in "Reset to pipeline cutoffs" button and status line of an Explorer's DE
+# cutoffs (Metabolomics). Reset puts the significance mode, the p cutoff and the
+# linearFC cutoff back to their defaults (sig_mode0, padj_cutoff, fc_cutoff), at
+# which the DE table highlights the pipeline's own calls (pass.<contrast>). The
+# status line says whether the highlight shows those calls or exploratory
+# cutoffs; `note` (optional) follows it, e.g. the run's significance rule.
+wire_de_cutoffs_reset <- function(session, input, output, env,
+                                  id_reset, id_status,
+                                  id_sig_mode, id_sig_cutoff, id_fc_cutoff,
+                                  sig_mode0 = "padj", pipeline_calls = FALSE,
+                                  note = NULL) {
+  sig0 <- if (exists("padj_cutoff", envir = env, inherits = FALSE)) get("padj_cutoff", envir = env, inherits = FALSE) else 0.05
+  fc0  <- if (exists("fc_cutoff",   envir = env, inherits = FALSE)) get("fc_cutoff",   envir = env, inherits = FALSE) else 1
+  ds <- env_get_optional(env, "de_stats")
+  has_calls <- isTRUE(pipeline_calls) && is.data.frame(ds) && any(grepl("^pass\\.", names(ds)))
+
+  shiny::observeEvent(input[[id_reset]], {
+    shiny::updateSelectInput(session, id_sig_mode, selected = sig_mode0)
+    shiny::updateNumericInput(session, id_sig_cutoff, value = sig0)
+    shiny::updateNumericInput(session, id_fc_cutoff, value = fc0)
+  }, ignoreInit = TRUE)
+
+  output[[id_status]] <- shiny::renderUI({
+    mode <- if (is.null(input[[id_sig_mode]])) sig_mode0 else input[[id_sig_mode]]
+    at_default <- de_cutoffs_at_default(mode, input[[id_sig_cutoff]], input[[id_fc_cutoff]],
+                                        sig_mode0, sig0, fc0)
+    msg <- if (!has_calls) {
+      "This payload has no pipeline significance calls (pass flags); rows are highlighted by the cutoffs above."
+    } else if (at_default) {
+      "Highlighted rows: the pipeline's significance calls (pass flags in de_stats)."
+    } else {
+      paste("Highlighted rows: exploratory cutoffs set here, not the pipeline's calls.",
+            "'Reset to pipeline cutoffs' shows the pipeline's calls again.")
+    }
+    shiny::div(
+      # Width capped so the note does not widen the (non-shrinking) cutoffs box.
+      style = paste0("font-size:12px; margin-bottom:6px; max-width:340px; color:",
+                     if (has_calls && !at_default) "#a94442" else "#2c3e50", ";"),
+      shiny::tags$b(msg),
+      if (!is.null(note)) shiny::div(note, style = "color:#555;")
+    )
+  })
 }
 
 # Render DE stats DT with row coloring.
@@ -3769,7 +4034,12 @@ wire_multi_gene_explorer <- function(session, input, output, env,
                                      # rows by the pipeline's call at the
                                      # default cutoffs; see render_de_stats_dt().
                                      sig_mode0            = "padj",
-                                     pipeline_calls       = FALSE) {
+                                     pipeline_calls       = FALSE,
+                                     # TRUE (Metabolomics): reset button and
+                                     # status line under the DE cutoffs, as in
+                                     # wire_protein_explorer().
+                                     reset_cutoffs        = FALSE,
+                                     cutoffs_note         = NULL) {
   # ============================================================
   # Internal organization
   # ------------------------------------------------------------
@@ -4605,9 +4875,23 @@ wire_multi_gene_explorer <- function(session, input, output, env,
       id_fc_cutoff  = id_de_fc_cut,
       sig0          = padj0,
       fc0           = fc0,
-      sig_mode0     = sig_mode0
+      sig_mode0     = sig_mode0,
+      reset_btn_id  = if (isTRUE(reset_cutoffs)) paste0(id_prefix, "_de_cutoffs_reset"),
+      status_ui_id  = if (isTRUE(reset_cutoffs)) paste0(id_prefix, "_de_cutoffs_status")
     )
   })
+
+  if (isTRUE(reset_cutoffs)) {
+    wire_de_cutoffs_reset(session, input, output, env,
+                          id_reset      = paste0(id_prefix, "_de_cutoffs_reset"),
+                          id_status     = paste0(id_prefix, "_de_cutoffs_status"),
+                          id_sig_mode   = id_de_sig_mode,
+                          id_sig_cutoff = id_de_padj_cut,
+                          id_fc_cutoff  = id_de_fc_cut,
+                          sig_mode0     = sig_mode0,
+                          pipeline_calls = pipeline_calls,
+                          note          = cutoffs_note)
+  }
 
   # No need to update the numericInput's label — build_de_cutoffs_ui()'s
   # selectInput (selectize = FALSE) is itself the visible label, styled via
@@ -6608,7 +6892,13 @@ wire_protein_explorer <- function(session, input, output, env, tabs_id = "prot_t
                                   pipeline_calls = FALSE,
                                   # Optional y-axis title of the expression
                                   # plot; NULL keeps the existing labels.
-                                  ylab = NULL) {
+                                  ylab = NULL,
+                                  # TRUE (Metabolomics): "Reset to pipeline
+                                  # cutoffs" button and status line under the
+                                  # DE cutoffs (wire_de_cutoffs_reset());
+                                  # `cutoffs_note` is shown in that line.
+                                  reset_cutoffs = FALSE,
+                                  cutoffs_note = NULL) {
 
   # Derive all input/output IDs from the prefix
   id_protein        <- paste0(id_prefix, "_protein")
@@ -6826,9 +7116,23 @@ wire_protein_explorer <- function(session, input, output, env, tabs_id = "prot_t
       id_fc_cutoff  = id_fc_cutoff,
       sig0          = padj0,
       fc0           = fc0,
-      sig_mode0     = sig_mode0
+      sig_mode0     = sig_mode0,
+      reset_btn_id  = if (isTRUE(reset_cutoffs)) paste0(id_prefix, "_cutoffs_reset"),
+      status_ui_id  = if (isTRUE(reset_cutoffs)) paste0(id_prefix, "_cutoffs_status")
     )
   })
+
+  if (isTRUE(reset_cutoffs)) {
+    wire_de_cutoffs_reset(session, input, output, env,
+                          id_reset      = paste0(id_prefix, "_cutoffs_reset"),
+                          id_status     = paste0(id_prefix, "_cutoffs_status"),
+                          id_sig_mode   = id_sig_mode,
+                          id_sig_cutoff = id_padj_cutoff,
+                          id_fc_cutoff  = id_fc_cutoff,
+                          sig_mode0     = sig_mode0,
+                          pipeline_calls = pipeline_calls,
+                          note          = cutoffs_note)
+  }
 
   # DE stats for the selected protein
   prot_de_stats <- shiny::reactive({
