@@ -246,10 +246,12 @@ other_blocks <- function(file) {
   x <- x[seq_len(grep("if (SHOW_TAB$lipidomics) tabPanel(", x, fixed = TRUE)[1] - 1)]
   # Except the RNA-seq and Proteomics "Data structure" sub-tabs (the first two
   # in ui.R), changed on purpose by the before/after batch-correction tabs and
-  # covered by tests/test_batch_corrected_qc.R. Metabolomics is compared whole.
+  # covered by tests/test_batch_corrected_qc.R, and the Metabolomics one (the
+  # third), changed on purpose by the with/without pooled-QC views and covered
+  # by tests/test_metab_qc_views.R. The rest of Metabolomics is compared whole.
   ds  <- grep("## ---- Subtab: Data structure ----", x, fixed = TRUE)
   sub <- grep("## ---- Subtab: ", x, fixed = TRUE)
-  drop <- unlist(lapply(utils::head(ds, 2), function(i) i:(min(sub[sub > i]) - 1)))
+  drop <- unlist(lapply(utils::head(ds, 3), function(i) i:(min(sub[sub > i]) - 1)))
   if (length(drop)) x[-drop] else x
 }
 main_ui <- tryCatch(suppressWarnings(system2("git", c("show", "main:ui.R"), stdout = TRUE, stderr = FALSE)),

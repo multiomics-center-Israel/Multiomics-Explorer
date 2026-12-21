@@ -1156,26 +1156,180 @@ app_server <- function(input, output, session) {
 
 
   ## ---- Subtab: Exploratory Analyses > Data structure ----
+  # Two separate paths, chosen once per payload in global.R (METAB_QC_VIEWS):
+  # - "views": the payload's qc_views block. Every output reads the selected
+  #   view's own environment (sample table, PCA) and its fields of the
+  #   payload's qc_views block (3D widget, stored heatmap, distances); the
+  #   canonical sample_meta, PCA and expression matrices are not used and
+  #   metabolomics_env is not changed. The selected view is part of every cache
+  #   key. Pooled QC is the exported is_pooled_qc flag only.
+  # - "legacy": no usable qc_views block. The existing canonical outputs,
+  #   unchanged, plus the payload's stored heatmaps when present.
+  # The view changes this sub-tab only: DE, clustering, enrichment, Mummichog,
+  # the Explorers, the other plots and the downloads read metabolomics_env.
+  metab_qcv <- METAB_QC_VIEWS
 
-  output$metab_pca_3d_ui <- plotly::renderPlotly({
-    shiny::validate(
-      shiny::need(exists("pca_3d", envir = metabolomics_env, inherits = FALSE),
-                  "pca_3d not available.")
+  if (identical(metab_qcv$mode, "views")) {
+
+    output$metab_qc_view_selector <- shiny::renderUI({
+      if (length(metab_qcv$available) < 2L) return(NULL)
+      shiny::radioButtons("metab_qc_view", label = NULL, inline = TRUE,
+                          choices = stats::setNames(names(METAB_QC_VIEW_LABELS),
+                                                    unname(METAB_QC_VIEW_LABELS)),
+                          selected = "without_qc")
+    })
+
+    metab_view <- shiny::reactive(metab_qc_selected_view(metab_qcv, input$metab_qc_view))
+    # The selected view's entry; validate() stops the output when none is usable.
+    metab_view_entry <- function() {
+      view <- metab_view()
+      shiny::validate(shiny::need(!is.na(view),
+        "No sample view is available for this payload; see the notes above."))
+      metab_qcv$views[[view]]
+    }
+    metab_view_need <- function(entry, key) {
+      shiny::validate(shiny::need(is.null(entry$problems[[key]]), entry$problems[[key]]))
+    }
+
+    output$metab_qc_view_info <- shiny::renderUI({
+      view <- metab_view()
+      shiny::tagList(
+        if (length(metab_qcv$available) == 2L) shiny::helpText(METAB_QC_VIEWS_NOTE),
+        if (!is.na(view)) shiny::helpText(shiny::strong(metab_qc_view_count_label(metab_qcv, view))),
+        lapply(metab_qcv$notes, shiny::helpText)
+      )
+    })
+
+    output$metab_samples_hm_ui <- shiny::renderUI({
+      shiny::tagList(
+        h4("Sample distance heatmap (stored, as in the report)", class = "plot-title full"),
+        shiny::helpText("Euclidean distances over the metabolites observed in every sample",
+                        "of the selected view, drawn by the pipeline."),
+        fluidRow(
+          column(width = 1),
+          column(width = 10,
+                 shinycssloaders::withSpinner(plotOutput("metab_samples_hm_static", height = "700px"),
+                                              type = 4)),
+          column(width = 1)
+        ),
+        br(), hr()
+      )
+    })
+
+    output$metab_samples_hm_static <- shiny::renderPlot({
+      entry <- metab_view_entry()
+      metab_view_need(entry, "hm")
+      lipid_draw_pheatmap(metabolomics_env$qc_views[[metab_view()]]$samples_hm)
+    })
+
+    output$metab_pca_3d_ui <- plotly::renderPlotly({
+      entry <- metab_view_entry()
+      metab_view_need(entry, "pca3d")
+      # The stored widget is drawn as exported (its colours are the pipeline's).
+      metabolomics_env$qc_views[[metab_view()]]$pca_3d
+    }) |> shiny::bindCache("metab_qcv", metab_view(), "pca_3d")
+
+    metab_view_pca <- function(pc_x, pc_y, key) {
+      entry <- metab_view_entry()
+      metab_view_need(entry, key)
+      make_pca_plotly(entry$env, pc_x, pc_y,
+                      pca = get("pca_object", envir = entry$env, inherits = FALSE),
+                      color_levels = metab_qcv$color_levels)
+    }
+    output$metab_pca_pc1_pc2_plot <- plotly::renderPlotly(metab_view_pca(1, 2, "pca12")) |>
+      shiny::bindCache("metab_qcv", metab_view(), "pca_12")
+
+    output$metab_pca_pc1_pc3_plot <- plotly::renderPlotly(metab_view_pca(1, 3, "pca13")) |>
+      shiny::bindCache("metab_qcv", metab_view(), "pca_13")
+
+    output$metab_sample_dist_note <- shiny::renderUI({
+      view <- metab_view()
+      if (is.na(view)) return(NULL)
+      entry <- metab_qcv$views[[view]]
+      if (!is.null(entry$problems$dist)) return(NULL)
+      n <- entry$n_features
+      shiny::helpText(
+        "Euclidean distances exported by the pipeline for the selected view (not recomputed in the app),",
+        if (is.null(n)) "over the metabolites observed in every sample of the view (count not recorded)."
+        else paste0("over the ", n, " metabolites observed in every sample of the view."),
+        "That feature set depends on the samples, so it can differ between the two views.",
+        "Samples are ordered by the stored heatmap's clustering when available,",
+        "otherwise by complete-linkage clustering of these distances."
+      )
+    })
+
+    output$metab_sample_corr_heatmap <- plotly::renderPlotly({
+      entry <- metab_view_entry()
+      metab_view_need(entry, "dist")
+      v <- metabolomics_env$qc_views[[metab_view()]]
+      metab_qc_dist_heatmap(v$sample_dist, hm = v$samples_hm)
+    }) |> shiny::bindCache("metab_qcv", metab_view(), "dist_heatmap")
+
+  } else {
+
+    # ---- Legacy path: payload without a usable qc_views block ----
+
+    output$metab_qc_view_info <- shiny::renderUI({
+      if (!isTRUE(SHOW_TAB$metabolomics)) return(NULL)
+      shiny::tagList(
+        lapply(metab_qcv$notes, shiny::helpText),
+        shiny::helpText(
+          "Separate views with and without pooled-QC samples are not available in this payload.",
+          "The plots below are the payload's own PCA and sample distances; this payload does not",
+          "record which samples are pooled QC. The interactive heatmap leaves out samples whose",
+          "names contain \"QC\" (in any letter case), as the other Metabolomics sub-tabs do."
+        )
+      )
+    })
+
+    metab_legacy_hm <- list(
+      samples_hm      = "Stored sample distance heatmap (samples_hm: the pipeline's version without QC samples, as defined when the payload was built)",
+      samples_hm_w_qc = "Stored heatmap of all normalized samples (may include pooled-QC samples if retained through normalization)"
     )
-    get("pca_3d", envir = metabolomics_env, inherits = FALSE)
-  }) |> shiny::bindCache("metab_pca_3d")
+    metab_legacy_hm_ids <- c(samples_hm = "metab_samples_hm_static",
+                             samples_hm_w_qc = "metab_samples_hm_w_qc_static")
 
-  output$metab_pca_pc1_pc2_plot <- plotly::renderPlotly(
-    make_pca_plotly(metabolomics_env, 1, 2)
-  ) |> shiny::bindCache("metab_pca_12")
+    output$metab_samples_hm_ui <- shiny::renderUI({
+      present <- Filter(function(k) !is.null(env_get_optional(metabolomics_env, k)),
+                        names(metab_legacy_hm))
+      if (!length(present)) return(NULL)
+      shiny::tagList(lapply(present, function(k) shiny::tagList(
+        h4(metab_legacy_hm[[k]], class = "plot-title full"),
+        fluidRow(
+          column(width = 1),
+          column(width = 10,
+                 shinycssloaders::withSpinner(plotOutput(metab_legacy_hm_ids[[k]], height = "700px"),
+                                              type = 4)),
+          column(width = 1)
+        ),
+        br(), hr()
+      )))
+    })
+    output$metab_samples_hm_static <- shiny::renderPlot(
+      lipid_draw_pheatmap(env_get_optional(metabolomics_env, "samples_hm")))
+    output$metab_samples_hm_w_qc_static <- shiny::renderPlot(
+      lipid_draw_pheatmap(env_get_optional(metabolomics_env, "samples_hm_w_qc")))
 
-  output$metab_pca_pc1_pc3_plot <- plotly::renderPlotly(
-    make_pca_plotly(metabolomics_env, 1, 3)
-  ) |> shiny::bindCache("metab_pca_13")
+    output$metab_pca_3d_ui <- plotly::renderPlotly({
+      shiny::validate(
+        shiny::need(exists("pca_3d", envir = metabolomics_env, inherits = FALSE),
+                    "pca_3d not available.")
+      )
+      get("pca_3d", envir = metabolomics_env, inherits = FALSE)
+    }) |> shiny::bindCache("metab_pca_3d")
 
-  output$metab_sample_corr_heatmap <- renderPlotly(
-    make_sample_corr_plotly(metabolomics_env)
-  ) |> shiny::bindCache("metab_corr_heatmap")
+    output$metab_pca_pc1_pc2_plot <- plotly::renderPlotly(
+      make_pca_plotly(metabolomics_env, 1, 2)
+    ) |> shiny::bindCache("metab_pca_12")
+
+    output$metab_pca_pc1_pc3_plot <- plotly::renderPlotly(
+      make_pca_plotly(metabolomics_env, 1, 3)
+    ) |> shiny::bindCache("metab_pca_13")
+
+    output$metab_sample_corr_heatmap <- renderPlotly(
+      make_sample_corr_plotly(metabolomics_env)
+    ) |> shiny::bindCache("metab_corr_heatmap")
+  }
 
 
   ## ---- Subtab: Exploratory Analyses > DE Metabolite ----

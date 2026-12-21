@@ -307,6 +307,13 @@ shiny_payload_multiomics.rds
   all-contrast Excel workbook, as raw bytes), a "Download all Mummichog results
   (Excel)" button appears under the sub-tab's heading; without it (older
   payloads, or `NULL`) there is no button and nothing else changes.
+- **Metabolomics → Exploratory Analyses → Data structure: with and without
+  pooled-QC samples.** When the metabolomics payload carries the optional
+  `qc_views` block (pipeline contract `SHINY_PAYLOAD_HANDOFF.md`, section 5.3), a
+  selector at the top of the sub-tab switches every plot of the sub-tab (stored
+  and interactive sample-distance heatmaps, 3D PCA, PC1 vs PC2, PC1 vs PC3)
+  between **Without pooled-QC** (default) and **Including pooled-QC**. See
+  [Metabolomics Data structure views](#metabolomics-data-structure-views-qc_views).
 - **MultiOmics:** when **at least two** of the four individual payloads exist.
   `shiny_payload_multiomics.rds` is not required and is not counted.
 
@@ -320,6 +327,58 @@ shiny_payload_multiomics.rds
 These rules only decide whether a tab appears. They do not mean that the module
 behind it is complete: **the MultiOmics and Lipidomics modules are currently under
 development.**
+
+### Metabolomics Data structure views (`qc_views`)
+
+`qc_views` is optional. It holds two sample populations of the same normalized
+matrix, each with **its own PCA fit**: `without_qc` (every normalized sample that
+is not pooled QC) and `with_qc` (every normalized sample). Each view has nine
+fields: `status`, `reason`, `sample_meta`, `pca_object`, `pca_scores`, `pca_3d`,
+`samples_hm`, `sample_dist`, `sample_dist_n_features`.
+
+- **Pooled-QC identity** is the view's `sample_meta$is_pooled_qc` flag, set by the
+  pipeline. Sample names are never read for these views (a pooled sample called
+  `Ref1` is QC, a biological sample called `QC_bio` is not). The name-based QC
+  filter applied to the other Metabolomics sub-tabs (samples whose names contain
+  "QC") is not used here and is unchanged.
+- **Population status:** `available`; `no_qc_samples` (`with_qc` only: the
+  experiment has no pooled QC; the without-QC view is shown alone, with a note,
+  and no selector); `unavailable` (the pipeline's `reason` is shown). With one
+  usable view, that view is shown and labelled, and the other's reason is shown;
+  with none, the reasons are shown and the payload's canonical PCA is **not**
+  shown in their place.
+- **Per-plot availability:** inside an available view each figure field can be
+  `NULL` on its own (`pca_3d` below 10 samples; `samples_hm` when the report drew
+  no heatmap; `sample_dist` above 1000 samples or when no metabolite is observed in
+  every sample of the view). Only that plot shows a "not available" message.
+- **Validation:** each view's sample table must have unique sample IDs as rownames;
+  the sample-ID column (whatever its name) and any `SampleID` column must equal
+  them; `is_pooled_qc` and `in_pre` must be logical without missing values;
+  `without_qc` may hold no pooled-QC sample and `with_qc` must hold some; both
+  views must list the same samples that are not pooled QC. A view that fails is
+  not shown, with an explanation. Each plot is then checked against that sample
+  table on its own (PCA rows and `pca_scores$sample`; distance matrix numeric,
+  finite, square, symmetric, zero diagonal, non-negative, same sample labels), so
+  a bad PCA does not hide valid distances and the reverse.
+- **Distances:** the interactive heatmap draws the exported `sample_dist`
+  (Euclidean) as it is; nothing is recomputed. Samples are ordered like the stored
+  heatmap (matched by sample ID) or, without it, by complete-linkage clustering of
+  those distances. The distances use only metabolites observed in every sample of
+  the view (`sample_dist_n_features`, shown under the heatmap), so the feature set
+  can differ between the two views.
+- **PCA:** PC1 vs PC2 and PC1 vs PC3 are drawn from the view's own `pca_object`,
+  with percentages of explained variance from its own `sdev`; the two views'
+  axes and percentages are not comparable. Group colours are kept the same in both
+  views. The 3D PCA is the stored widget, drawn as exported (its colours are the
+  pipeline's).
+- **Scope:** the selector changes this sub-tab only. Differential analysis,
+  clustering, enrichment, Mummichog, the Explorers, the other plots and the
+  downloads are unchanged.
+- **Payloads without `qc_views`** (missing or `NULL`: an earlier payload, a QC
+  module that did not run, or views that could not be built) keep the previous
+  display: the payload's canonical PCA, 3D PCA and interactive heatmap, with a note
+  that separate pooled-QC views are not available. The stored heatmaps
+  `samples_hm` and `samples_hm_w_qc` are shown when present.
 
 ### `Matching_genes_proteins.txt` (optional)
 

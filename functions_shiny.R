@@ -630,6 +630,14 @@ make_sample_correlation_heatmap_plotly <- function(expr_norm) {
   ord <- hc$order
   sampleDistMatrix <- sampleDistMatrix[ord, ord]
 
+  sample_dist_heatmap_plotly(sampleDistMatrix)
+}
+
+# Draw an already ordered samples x samples distance matrix as a native plotly
+# heatmap (the drawing part of make_sample_correlation_heatmap_plotly(), which
+# calls it unchanged). `value_label` names the value in the hover text; the
+# default keeps the existing "Distance" label.
+sample_dist_heatmap_plotly <- function(sampleDistMatrix, value_label = "Distance") {
   labels <- rownames(sampleDistMatrix)
   pal <- grDevices::colorRampPalette(rev(RColorBrewer::brewer.pal(9, "Blues")))(255)
   colorscale <- lapply(seq_along(pal), function(i) list((i - 1) / (length(pal) - 1), pal[i]))
@@ -638,7 +646,8 @@ make_sample_correlation_heatmap_plotly <- function(expr_norm) {
     x = labels, y = labels, z = sampleDistMatrix,
     type = "heatmap",
     colorscale = colorscale,
-    hovertemplate = "Row: %{y}<br>Col: %{x}<br>Distance: %{z:.2f}<extra></extra>"
+    hovertemplate = paste0("Row: %{y}<br>Col: %{x}<br>", value_label,
+                           ": %{z:.2f}<extra></extra>")
   ) |>
     plotly::layout(
       xaxis = list(tickangle = 45, automargin = TRUE),
@@ -656,7 +665,11 @@ get_pca_aesthetics <- function(env) {
 
 # `pca`: optional prcomp to draw instead of env$pca_object (e.g. the
 # batch-corrected PCA); NULL (default) keeps the existing behavior.
-make_pca_plotly <- function(env, pc_x, pc_y, pca = NULL) {
+# `color_levels`: optional character vector of colour-group levels that fixes
+# which colour each group gets, so the same group keeps its colour across
+# plots of different sample sets (e.g. the metabolomics QC views). Levels not
+# in it are added after it. NULL (default) keeps the existing behavior.
+make_pca_plotly <- function(env, pc_x, pc_y, pca = NULL, color_levels = NULL) {
   shiny::validate(
     shiny::need(!is.null(pca) || exists("pca_object", envir = env, inherits = FALSE),
                 "pca_object is not available."),
@@ -712,6 +725,10 @@ make_pca_plotly <- function(env, pc_x, pc_y, pca = NULL) {
                     "#9467bd", "#8c564b", "#e377c2", "#17becf",
                     "#aec7e8", "#ff9896", "#98df8a", "#ffbb78")
   group_levels <- unique(as.character(df$Color))
+  present_levels <- group_levels
+  if (!is.null(color_levels)) {
+    group_levels <- unique(c(as.character(color_levels), group_levels))
+  }
   n <- length(group_levels)
   pal <- if (n <= length(palette_base)) {
     palette_base[seq_len(n)]
@@ -719,6 +736,10 @@ make_pca_plotly <- function(env, pc_x, pc_y, pca = NULL) {
     grDevices::colorRampPalette(palette_base)(n)
   }
   color_map <- setNames(pal, group_levels)
+  if (!is.null(color_levels)) {
+    # Keep only the groups drawn here, each with its colour from the full list.
+    color_map <- color_map[match(present_levels, group_levels)]
+  }
 
   p <- if (!is.null(aes$shape)) {
     plotly::plot_ly(
@@ -923,6 +944,374 @@ BATCH_CORRECTED_PCA_NOTE <- paste(
   "The PCA is fitted separately from the uncorrected one,",
   "so positions and axes are not comparable between the tabs."
 )
+
+# ---- Metabolomics QC views (payload extension `qc_views`) -------------------
+# Optional metabolomics payload block with two sample populations of the same
+# normalized matrix, each with its own PCA fit and sample distances:
+# `without_qc` (normalized samples that are not pooled QC) and `with_qc`
+# (every normalized sample). Contract: the pipeline's SHINY_PAYLOAD_HANDOFF.md,
+# section 5.3. Pooled-QC identity is the exported `sample_meta$is_pooled_qc`
+# only: sample names are never read here (unlike the name-based QC filter that
+# global.R applies to the expression objects of the other sub-tabs).
+#
+# Population validity (status, sample table, QC flags) is checked apart from
+# each figure: a bad or missing PCA does not hide valid distances, and a bad
+# distance matrix does not hide a valid PCA. Each figure is checked against the
+# view's own sample table, which is authoritative.
+
+# User-facing labels of the two views, in display order.
+METAB_QC_VIEW_LABELS <- c(without_qc = "Without pooled-QC",
+                          with_qc    = "Including pooled-QC")
+
+# The fields every view carries (contract 5.3).
+.METAB_QC_VIEW_FIELDS <- c("status", "reason", "sample_meta", "pca_object",
+                           "pca_scores", "pca_3d", "samples_hm", "sample_dist",
+                           "sample_dist_n_features")
+
+METAB_QC_VIEWS_NOTE <- paste(
+  "The two views are separate PCA fits of the same normalized data:",
+  "their PC axes and percentages of explained variance cannot be compared directly.",
+  "The view changes this sub-tab only."
+)
+
+# Single string or NULL.
+.metab_qc_str <- function(x) {
+  if (is.character(x) && length(x) == 1L && !is.na(x) && nzchar(trimws(x))) x else NULL
+}
+
+#' Population check of one view of qc_views
+#'
+#' @param v     The view (list).
+#' @param name  "without_qc" or "with_qc".
+#' @param id_col Sample-ID column of the canonical sample table (env$sample_id),
+#'   or NULL; checked against the rownames when the view's table has it.
+#' @return list(status, reason, problem, sample_meta). `problem` is NULL when
+#'   the view is usable (status "available" and a valid sample table); then
+#'   `sample_meta` is the view's table with a `SampleID` column equal to its
+#'   rownames.
+metab_qc_view_population <- function(v, name, id_col = NULL) {
+  out <- function(status = NA_character_, reason = NULL, problem = NULL, sm = NULL)
+    list(status = status, reason = reason, problem = problem, sample_meta = sm)
+  if (!is.list(v) || is.null(names(v))) return(out(problem = "the view is not a named list."))
+  missing_f <- setdiff(.METAB_QC_VIEW_FIELDS, names(v))
+  if (length(missing_f)) {
+    return(out(problem = paste0("the view lacks the field(s) ",
+                                paste(missing_f, collapse = ", "), ".")))
+  }
+  status <- .metab_qc_str(v$status)
+  allowed <- if (identical(name, "with_qc")) c("available", "no_qc_samples", "unavailable") else
+    c("available", "unavailable")
+  if (is.null(status) || !status %in% allowed) {
+    return(out(problem = "the view has no valid status."))
+  }
+  if (!identical(status, "available")) {
+    reason <- .metab_qc_str(v$reason)
+    return(out(status, reason = if (is.null(reason)) "no reason was recorded." else reason))
+  }
+
+  sm <- v$sample_meta
+  if (!is.data.frame(sm) || nrow(sm) == 0L) {
+    return(out(status, problem = "its sample table is missing or empty."))
+  }
+  ids <- rownames(sm)
+  if (.row_names_info(sm) < 0L || anyNA(ids) || any(!nzchar(ids)) || anyDuplicated(ids)) {
+    return(out(status, problem = "its sample table has no unique sample IDs as row names."))
+  }
+  # Sample-ID columns must name the same samples, row by row, as the rownames.
+  id_cols <- unique(c(if (!is.null(id_col) && !is.na(id_col) && id_col %in% names(sm)) id_col,
+                      intersect("SampleID", names(sm))))
+  for (col in id_cols) {
+    if (!identical(as.character(sm[[col]]), ids)) {
+      return(out(status, problem = paste0("its sample-ID column '", col,
+                                          "' does not match the sample IDs of its rows.")))
+    }
+  }
+  for (flag in c("is_pooled_qc", "in_pre")) {
+    x <- sm[[flag]]
+    if (!is.logical(x) || anyNA(x)) {
+      return(out(status, problem = paste0("its '", flag,
+                                          "' flag is missing or not a logical value for every sample.")))
+    }
+  }
+  if (identical(name, "without_qc") && any(sm$is_pooled_qc)) {
+    return(out(status, problem = "it contains samples flagged as pooled QC."))
+  }
+  if (identical(name, "with_qc") && !any(sm$is_pooled_qc)) {
+    return(out(status, problem = "it contains no sample flagged as pooled QC."))
+  }
+  sm$SampleID <- ids
+  out(status, sm = sm)
+}
+
+#' Why the PCA of a view cannot be drawn
+#'
+#' @param pca  The view's pca_object.
+#' @param scores The view's pca_scores (checked when present).
+#' @param ids  Sample IDs of the view (rownames of its sample table).
+#' @param pcs  PC numbers the plot needs.
+#' @return NULL when drawable, else a message.
+metab_qc_pca_problem <- function(pca, scores, ids, pcs = 1:2) {
+  if (is.null(pca)) return("The PCA is not available for this view.")
+  if (!inherits(pca, "prcomp") || !is.matrix(pca$x) || !is.numeric(pca$x)) {
+    return("The PCA of this view is not a valid prcomp object.")
+  }
+  rn <- rownames(pca$x)
+  if (is.null(rn) || anyDuplicated(rn) || !setequal(rn, ids) || length(rn) != length(ids)) {
+    return("The PCA of this view was fitted on other samples than its sample table lists.")
+  }
+  if (!is.null(scores)) {
+    s <- if (is.data.frame(scores)) scores$sample
+    if (is.null(s) || anyDuplicated(as.character(s)) || !setequal(as.character(s), ids) ||
+        length(s) != length(ids)) {
+      return("The PCA scores of this view do not list the samples of its sample table.")
+    }
+  }
+  need <- paste0("PC", pcs)
+  sdev <- pca$sdev
+  if (!all(need %in% colnames(pca$x)) || !is.numeric(sdev) || length(sdev) < max(pcs) ||
+      any(!is.finite(sdev)) || sum(sdev^2) <= 0) {
+    return(paste0("The PCA of this view has no ", paste(need, collapse = " / "), "."))
+  }
+  NULL
+}
+
+#' Why a view's sample distance matrix cannot be drawn
+#'
+#' @param d   The view's sample_dist.
+#' @param ids Sample IDs of the view.
+#' @param tol Relative numerical tolerance for symmetry, zero diagonal and
+#'   non-negativity.
+#' @return NULL when drawable, else a message.
+metab_qc_dist_problem <- function(d, ids, tol = 1e-8) {
+  if (is.null(d)) return("The sample distance matrix is not available for this view.")
+  bad <- "The sample distance matrix of this view is invalid: "
+  if (!is.matrix(d) || !is.numeric(d)) return(paste0(bad, "not a numeric matrix."))
+  if (nrow(d) != ncol(d)) return(paste0(bad, "not square."))
+  rn <- rownames(d); cn <- colnames(d)
+  if (is.null(rn) || is.null(cn) || !identical(rn, cn)) {
+    return(paste0(bad, "its row and column sample labels differ or are missing."))
+  }
+  if (anyDuplicated(rn) || length(rn) != length(ids) || !setequal(rn, ids)) {
+    return(paste0(bad, "its samples are not those of the view's sample table."))
+  }
+  if (any(!is.finite(d))) return(paste0(bad, "it has missing or non-finite values."))
+  scale <- max(1, max(abs(d)))
+  if (max(abs(d - t(d))) > tol * scale) return(paste0(bad, "it is not symmetric."))
+  if (max(abs(diag(d))) > tol * scale) return(paste0(bad, "its diagonal is not zero."))
+  if (min(d) < -tol * scale) return(paste0(bad, "it has negative distances."))
+  NULL
+}
+
+# Number of complete features of the distances: a positive whole number, or
+# NULL when absent or invalid.
+metab_qc_dist_n_features <- function(n) {
+  if (is.numeric(n) && length(n) == 1L && is.finite(n) && n >= 1 && n == round(n)) as.integer(n)
+}
+
+#' Display order of a sample distance matrix
+#'
+#' The stored heatmap's clustering order when it covers exactly the matrix's
+#' samples (mapped by sample ID, not by position), otherwise complete-linkage
+#' clustering of the distances (pheatmap's default), for display only.
+#'
+#' @param hm The view's samples_hm (pheatmap) or NULL.
+#' @param d  A valid distance matrix (metab_qc_dist_problem() is NULL).
+#' @return list(ids, source = "stored" | "computed").
+metab_qc_dist_order <- function(hm, d) {
+  tr <- if (is.list(hm)) hm$tree_row
+  if (inherits(tr, "hclust") && !is.null(tr$labels) && length(tr$order) == nrow(d)) {
+    lab <- as.character(tr$labels)[tr$order]
+    if (!anyNA(lab) && !anyDuplicated(lab) && setequal(lab, rownames(d))) {
+      return(list(ids = lab, source = "stored"))
+    }
+  }
+  hc <- stats::hclust(stats::as.dist(d), method = "complete")
+  list(ids = rownames(d)[hc$order], source = "computed")
+}
+
+# Why a stored pheatmap cannot be drawn for a view (NULL when it can). Its
+# clustering labels, when recorded, must be the view's samples.
+metab_qc_hm_problem <- function(hm, ids) {
+  if (is.null(hm)) return("The stored sample distance heatmap is not available for this view.")
+  if (!is.list(hm) || !inherits(hm$gtable, "gtable")) {
+    return("The stored sample distance heatmap of this view is not a drawable heatmap.")
+  }
+  tr <- hm$tree_row
+  if (inherits(tr, "hclust") && !is.null(tr$labels) &&
+      (length(tr$labels) != length(ids) || !setequal(as.character(tr$labels), ids))) {
+    return("The stored sample distance heatmap of this view shows other samples than its sample table.")
+  }
+  NULL
+}
+
+# Why a stored 3D PCA widget cannot be drawn (NULL when it can).
+metab_qc_3d_problem <- function(p) {
+  if (is.null(p)) return("The 3D PCA is not available for this view (it is drawn for 10 or more samples).")
+  if (!inherits(p, "plotly")) return("The 3D PCA of this view is not a plotly widget.")
+  NULL
+}
+
+#' Prepare the metabolomics QC views of a payload
+#'
+#' Reads `qc_views` from the canonical environment (never modified) and builds
+#' one isolated environment per usable view, holding the view's own sample
+#' table and PCA with the canonical design aesthetics, so make_pca_plotly()
+#' works unchanged.
+#'
+#' @param env metabolomics_env.
+#' @return list(mode = "legacy" | "views", notes, views, available,
+#'   color_levels). `views` is named by view; each entry is list(status,
+#'   reason, problem, env, counts, problems = per-figure messages,
+#'   n_features). `available` holds the usable view names, without_qc first.
+metab_qc_views_prepare <- function(env) {
+  legacy <- function(notes = character(0))
+    list(mode = "legacy", notes = notes, views = list(), available = character(0),
+         color_levels = NULL)
+  qv <- env_get_optional(env, "qc_views")
+  if (is.null(qv)) return(legacy())
+  if (!is.list(qv) || !all(c("without_qc", "with_qc") %in% names(qv))) {
+    return(legacy(paste("The payload's qc_views block could not be read",
+                        "(it lacks the without_qc / with_qc views).")))
+  }
+
+  id_col <- .metab_qc_str(env_get_optional(env, "sample_id"))
+  pick_col <- function(col, sm) {
+    col <- .metab_qc_str(col)
+    if (!is.null(col) && col %in% names(sm)) col
+  }
+
+  views <- list()
+  for (nm in names(METAB_QC_VIEW_LABELS)) {
+    v   <- qv[[nm]]
+    pop <- metab_qc_view_population(v, nm, id_col = id_col)
+    entry <- list(status = pop$status, reason = pop$reason, problem = pop$problem,
+                  env = NULL, counts = NULL, problems = list(), n_features = NULL)
+    if (identical(pop$status, "available") && is.null(pop$problem)) {
+      sm  <- pop$sample_meta
+      ids <- rownames(sm)
+      # Canonical design aesthetics; an absent optional shape or group column
+      # does not invalidate the view. The colour falls back to the resolver
+      # only when the canonical column is not in the view's table.
+      color <- pick_col(env_get_optional(env, "color"), sm)
+      if (is.null(color)) {
+        color <- .metab_qc_str(.resolve_aes_one(
+          sm, "color", exclude = c(id_col, "SampleID", "is_pooled_qc", "in_pre")))
+      }
+      shape <- pick_col(env_get_optional(env, "shape"), sm)
+      group <- pick_col(env_get_optional(env, "group"), sm)
+      if (is.null(group)) group <- color
+
+      pca <- v$pca_object
+      problems <- list(
+        pca12 = metab_qc_pca_problem(pca, v$pca_scores, ids, 1:2),
+        pca13 = metab_qc_pca_problem(pca, v$pca_scores, ids, c(1, 3)),
+        pca3d = metab_qc_3d_problem(v$pca_3d),
+        hm    = metab_qc_hm_problem(v$samples_hm, ids),
+        dist  = metab_qc_dist_problem(v$sample_dist, ids)
+      )
+      if (is.null(problems$pca12) || is.null(problems$pca13)) {
+        # Pair PCA rows with the sample table by ID (make_pca_plotly pairs by
+        # position and checks the IDs).
+        pca$x <- pca$x[ids, , drop = FALSE]
+      } else {
+        pca <- NULL
+      }
+      e <- new.env(parent = emptyenv())
+      assign("sample_meta", sm, envir = e)
+      assign("sample_id", "SampleID", envir = e)
+      if (!is.null(pca))   assign("pca_object", pca, envir = e)
+      if (!is.null(color)) assign("color", color, envir = e)
+      if (!is.null(shape)) assign("shape", shape, envir = e)
+      if (!is.null(group)) assign("group", group, envir = e)
+      entry$env <- e
+      entry$problems <- problems
+      entry$counts <- c(n = nrow(sm), n_qc = sum(sm$is_pooled_qc))
+      if (is.null(problems$dist)) {
+        entry$n_features <- metab_qc_dist_n_features(v$sample_dist_n_features)
+      }
+    }
+    views[[nm]] <- entry
+  }
+
+  usable <- function(nm) !is.null(views[[nm]]$env)
+  # Both populations must agree on the non-QC samples.
+  if (usable("without_qc") && usable("with_qc")) {
+    sm_w <- get("sample_meta", envir = views$with_qc$env)
+    non_qc <- rownames(sm_w)[!sm_w$is_pooled_qc]
+    ids_wo <- rownames(get("sample_meta", envir = views$without_qc$env))
+    if (!setequal(non_qc, ids_wo)) {
+      msg <- paste("the two views do not list the same samples that are not pooled QC,",
+                   "so neither can be trusted.")
+      for (nm in c("without_qc", "with_qc")) {
+        views[[nm]]$env <- NULL
+        views[[nm]]$problem <- msg
+      }
+    }
+  }
+  available <- Filter(usable, names(METAB_QC_VIEW_LABELS))
+
+  color_levels <- NULL
+  if (length(available)) {
+    color_levels <- unique(unlist(lapply(available, function(nm) {
+      e <- views[[nm]]$env
+      col <- env_get_optional(e, "color")
+      sm <- get("sample_meta", envir = e)
+      if (!is.null(col)) as.character(sm[[col]])
+    })))
+  }
+
+  list(mode = "views", notes = metab_qc_view_notes(views, available),
+       views = views, available = available, color_levels = color_levels)
+}
+
+# User-facing notes on the two views: which one is shown and why the other is
+# not. Payload text (reasons) is returned as plain text.
+metab_qc_view_notes <- function(views, available) {
+  lab <- METAB_QC_VIEW_LABELS
+  notes <- character(0)
+  for (nm in names(lab)) {
+    v <- views[[nm]]
+    if (!is.null(v$env)) next
+    notes <- c(notes, if (identical(v$status, "no_qc_samples")) {
+      paste0("This experiment has no pooled-QC samples: ", v$reason,
+             " The view below holds every normalized sample.")
+    } else if (!is.null(v$problem)) {
+      paste0("The '", lab[[nm]], "' view cannot be shown: ", v$problem)
+    } else {
+      paste0("The '", lab[[nm]], "' view is not available: ", v$reason)
+    })
+  }
+  if (!length(available)) {
+    notes <- c(notes, "No sample view can be shown for this payload's Data structure.")
+  }
+  notes
+}
+
+# One line describing the population of a view, e.g.
+# "Without pooled-QC: 24 samples, 0 pooled QC."
+metab_qc_view_count_label <- function(qcv, view) {
+  v <- qcv$views[[view]]
+  if (is.null(v$counts)) return(NULL)
+  sprintf("%s: %d samples, %d pooled QC.", METAB_QC_VIEW_LABELS[[view]],
+          v$counts[["n"]], v$counts[["n_qc"]])
+}
+
+# Selected view: the input when both views are usable, otherwise the only
+# usable view (without_qc first); NA when none is usable.
+metab_qc_selected_view <- function(qcv, input_value) {
+  av <- qcv$available
+  if (!length(av)) return(NA_character_)
+  if (length(av) == 2L && length(input_value) == 1L && input_value %in% av) return(input_value)
+  av[[1]]
+}
+
+# Plotly heatmap of a view's exported distance matrix, ordered by
+# metab_qc_dist_order(). Values are the exported Euclidean distances, unchanged.
+metab_qc_dist_heatmap <- function(d, hm = NULL) {
+  ord <- metab_qc_dist_order(hm, d)
+  sample_dist_heatmap_plotly(d[ord$ids, ord$ids, drop = FALSE],
+                             value_label = "Euclidean distance")
+}
 
 ## ---- Subtab: DE Genes/Protein ----
 
